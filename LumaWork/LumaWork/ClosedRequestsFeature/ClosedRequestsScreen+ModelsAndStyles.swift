@@ -24,8 +24,6 @@ extension ClosedRequestsScreen {
         let information: String
         let statusText: String
         let isStatusRefreshing: Bool
-        let registeredAtText: String?
-        let deadlineText: String?
         let slaStatusText: String?
         let isOverdue: Bool
         let registeredSortDate: Date?
@@ -42,7 +40,10 @@ extension ClosedRequestsScreen {
         let statusText: String
         let statusStyle: SimpleOneMulticardStatusStyle
         let isStatusRefreshing: Bool
+        let slaStatusText: String?
+        let isOverdue: Bool
         let content: Content
+        @ScaledMetric(relativeTo: .caption) private var slaBadgeHalfHeight = 14
         private let cardFill = Color(uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
                 ? UIColor(red: 0.12, green: 0.15, blue: 0.16, alpha: 1)
@@ -53,11 +54,15 @@ extension ClosedRequestsScreen {
             statusText: String,
             statusStyle: SimpleOneMulticardStatusStyle,
             isStatusRefreshing: Bool = false,
+            slaStatusText: String? = nil,
+            isOverdue: Bool = false,
             @ViewBuilder content: () -> Content
         ) {
             self.statusText = statusText
             self.statusStyle = statusStyle
             self.isStatusRefreshing = isStatusRefreshing
+            self.slaStatusText = slaStatusText
+            self.isOverdue = isOverdue
             self.content = content()
         }
 
@@ -102,6 +107,7 @@ extension ClosedRequestsScreen {
                 VStack(alignment: .leading, spacing: 14) {
                     content
                 }
+                .padding(.top, slaStatusText == nil ? 0 : 8)
                 .padding(18)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
@@ -115,6 +121,24 @@ extension ClosedRequestsScreen {
                 .shadow(color: AppTheme.shadow.opacity(0.85), radius: 12, x: 0, y: 7)
                 .zIndex(1)
             }
+            .overlay(alignment: .top) {
+                if let slaStatusText {
+                    let tint = isOverdue ? AppTheme.dangerTint : AppTheme.primaryTint
+                    Text(slaStatusText)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(tint)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(tint.opacity(0.10), in: Capsule())
+                        .background(cardFill, in: Capsule())
+                        .overlay(Capsule().stroke(tint.opacity(0.3), lineWidth: 1))
+                        .padding(.horizontal, 18)
+                        .offset(y: -slaBadgeHalfHeight)
+                }
+            }
+            .padding(.top, slaStatusText == nil ? 0 : slaBadgeHalfHeight)
             .padding(.bottom, 26)
             .frame(maxWidth: .infinity, alignment: .leading)
         }

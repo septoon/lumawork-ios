@@ -386,7 +386,6 @@ extension ClosedRequestsScreen {
                         simpleOneRequestCard(
                             record,
                             showsInformation: true,
-                            showsDeadline: false,
                             showsAssignmentDetails: true,
                             usesSelectableText: true
                         )

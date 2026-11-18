@@ -136,13 +136,16 @@ extension SimpleOneRequestRecord {
 
     var slaStatusText: String? {
         guard let deadlineDate else { return nil }
-        let interval = deadlineDate.timeIntervalSinceNow
+        return Self.slaStatusText(for: deadlineDate.timeIntervalSinceNow)
+    }
+
+    nonisolated static func slaStatusText(for interval: TimeInterval) -> String {
         let prefix = interval < 0 ? "Просрочено на" : "Осталось"
         let absolute = abs(interval)
         let hours = Int(absolute) / 3_600
         let minutes = (Int(absolute) % 3_600) / 60
 
-        if hours >= 24 {
+        if absolute > 24 * 3_600 {
             let days = hours / 24
             let remainingHours = hours % 24
             return "\(prefix) \(days) дн. \(remainingHours) ч."

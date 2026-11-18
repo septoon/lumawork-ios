@@ -149,9 +149,7 @@ struct ActiveSimpleOneRequestData {
         let remaining = end.timeIntervalSince(now)
         return ActiveSimpleOneSLA(
             progress: elapsed / total,
-            remainingText: remaining < 0
-                ? "Просрочено на \(remainingText(for: abs(remaining)))"
-                : "Осталось \(remainingText(for: remaining))",
+            remainingText: SimpleOneRequestRecord.slaStatusText(for: remaining),
             isOverdue: remaining < 0
         )
     }
@@ -611,13 +609,6 @@ struct ActiveSimpleOneRequestData {
 
     private func parseDate(_ raw: String) -> Date? {
         SimpleOneRequestRecord.parseSimpleOneDate(raw)
-    }
-
-    private func remainingText(for interval: TimeInterval) -> String {
-        let totalMinutes = max(0, Int(interval / 60))
-        let hours = totalMinutes / 60
-        let minutes = totalMinutes % 60
-        return "\(hours) ч. \(minutes) м."
     }
 
     private static let outputFormatters: [String: DateFormatter] = [

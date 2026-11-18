@@ -99,8 +99,6 @@ extension ClosedRequestsScreen {
         let statusText = isStatusRefreshing
             ? "Обновляю статус"
             : simpleOneMulticardStatusText(record, infoFields: infoFields)
-        let registeredAt = record.registeredAt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let deadline = record.deadline.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return ActiveRequestListItem(
             record: record,
@@ -113,8 +111,6 @@ extension ClosedRequestsScreen {
             information: includesInformation ? simpleOneInformationText(record) : "",
             statusText: statusText,
             isStatusRefreshing: isStatusRefreshing,
-            registeredAtText: registeredAt.isEmpty ? nil : formatSimpleOneDate(registeredAt),
-            deadlineText: deadline.isEmpty ? nil : formatSimpleOneDate(deadline),
             slaStatusText: record.slaStatusText,
             isOverdue: record.isOverdue,
             registeredSortDate: record.registeredDate,
@@ -129,14 +125,12 @@ extension ClosedRequestsScreen {
     func simpleOneRequestCard(
         _ record: SimpleOneRequestRecord,
         showsInformation: Bool = false,
-        showsDeadline: Bool = true,
         showsAssignmentDetails: Bool = false,
         usesSelectableText: Bool = false
     ) -> some View {
         simpleOneRequestCard(
             makeActiveRequestListItem(record, includesInformation: showsInformation),
             showsInformation: showsInformation,
-            showsDeadline: showsDeadline,
             showsAssignmentDetails: showsAssignmentDetails,
             usesSelectableText: usesSelectableText
         )
@@ -145,7 +139,6 @@ extension ClosedRequestsScreen {
     func simpleOneRequestCard(
         _ item: ActiveRequestListItem,
         showsInformation: Bool = false,
-        showsDeadline: Bool = true,
         showsAssignmentDetails: Bool = false,
         usesSelectableText: Bool = false
     ) -> some View {
@@ -162,7 +155,9 @@ extension ClosedRequestsScreen {
         return SimpleOneActiveRequestCardContainer(
             statusText: item.statusText,
             statusStyle: statusStyle,
-            isStatusRefreshing: item.isStatusRefreshing
+            isStatusRefreshing: item.isStatusRefreshing,
+            slaStatusText: item.slaStatusText,
+            isOverdue: item.isOverdue
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 10) {
@@ -197,23 +192,6 @@ extension ClosedRequestsScreen {
                     .fixedSize(horizontal: true, vertical: false)
                 }
 
-                if let registeredAtText = item.registeredAtText {
-                    simpleOneCardInfoRow(title: "Зарегистрирована", value: registeredAtText, usesSelectableText: usesSelectableText)
-                }
-                if showsDeadline, let deadlineText = item.deadlineText {
-                    simpleOneCardInfoRow(title: "Предельный срок", value: deadlineText, usesSelectableText: usesSelectableText)
-                }
-                if let slaStatusText = item.slaStatusText {
-                    Text(slaStatusText)
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(item.isOverdue ? AppTheme.dangerTint : AppTheme.primaryTint)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(
-                            (item.isOverdue ? AppTheme.dangerTint : AppTheme.primaryTint).opacity(0.10),
-                            in: Capsule()
-                        )
-                }
                 if showsAssignmentDetails {
                     if !record.assignedUser.isEmpty {
                         simpleOneCardInfoRow(title: "Исполнитель", value: record.assignedUser, usesSelectableText: usesSelectableText)
