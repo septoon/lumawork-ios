@@ -133,6 +133,9 @@ struct AppRootView: View {
                     await bootstrap()
                 }
             } else {
+                if sessionStore.didDeleteAccount {
+                    dataStores?.simpleOneStore.signOut(clearUsername: true)
+                }
                 WidgetSnapshotPublisher.publishSignedOut()
                 EngineerVoiceRequestIndex.invalidateSuggestions()
                 dataStores?.workStatistics.clearProtectedState()

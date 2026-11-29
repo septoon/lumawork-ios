@@ -992,6 +992,7 @@ private struct AppSidebarSettingsPlaceholder: View {
     @State private var isCameraPresented = false
     @State private var isAvatarFileImporterPresented = false
     @State private var isAvatarRemovalConfirmationPresented = false
+    @State private var isAccountDeletionPresented = false
 
     init(
         sessionStore: AppSessionStore,
@@ -1141,6 +1142,17 @@ private struct AppSidebarSettingsPlaceholder: View {
                 }
 
                 Button(role: .destructive) {
+                    isAccountDeletionPresented = true
+                } label: {
+                    Label {
+                        Text("Удалить аккаунт и данные")
+                    } icon: {
+                        settingsIcon("person.crop.circle.badge.minus", tint: .red)
+                    }
+                }
+                .disabled(sessionStore.isOfflineMode)
+
+                Button(role: .destructive) {
                     AppHaptics.trigger()
                     Task {
                         await sessionStore.logout()
@@ -1194,6 +1206,9 @@ private struct AppSidebarSettingsPlaceholder: View {
         .contentMargins(.top, 0, for: .scrollContent)
         .navigationTitle("Настройки")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $isAccountDeletionPresented) {
+            AccountDeletionSheet(sessionStore: sessionStore)
+        }
         .task {
             isFaceIDAvailable = SalaryPasscodeSettings.isFaceIDAvailable()
             if !isFaceIDAvailable {

@@ -343,6 +343,14 @@ struct LumaWorkAuthAPI {
         )
     }
 
+    func deleteAccount(token: String, confirmationEmail: String) async throws {
+        let _: EmptyResponse = try await request(
+            path: "/api/v2/account/delete", method: "POST",
+            body: ["confirmationEmail": confirmationEmail], token: token,
+            maxAttempts: 1, expectedStatus: 204
+        )
+    }
+
     func uploadAvatar(token: String, imageData: Data, mimeType: String) async throws -> AppUser {
         let response: CurrentUserResponse = try await request(
             path: "/api/v2/profile/avatar",
@@ -390,7 +398,8 @@ struct LumaWorkAuthAPI {
         token: String? = nil,
         timeoutInterval: TimeInterval = 45,
         maxAttempts: Int = 2,
-        extraHeaders: [String: String] = [:]
+        extraHeaders: [String: String] = [:],
+        expectedStatus: Int? = nil
     ) async throws -> Response {
         var request = URLRequest(url: baseURL.appendingPathComponent(path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))))
         request.httpMethod = method
@@ -446,6 +455,10 @@ struct LumaWorkAuthAPI {
             throw Self.authError(statusCode: httpResponse.statusCode, data: data)
         }
 
+        if let expectedStatus, httpResponse.statusCode != expectedStatus {
+            throw AppServiceError.message("Сервер вернул неизвестный ответ.")
+        }
+
         if Response.self == EmptyResponse.self, data.isEmpty {
             return EmptyResponse() as! Response
         }
@@ -495,6 +508,9 @@ struct LumaWorkAuthAPI {
                 return AppServiceError.message("Код не подошел или истек.")
             case "USER_BLOCKED":
                 return LumaWorkAuthError.accessRevoked
+            case "INVALID_CONFIRMATION_EMAIL", "CONFIRMATION_MISMATCH", "PROTECTED_ADMIN", "ACCOUNT_DELETE_CONFLICT":
+                if let message = payload.message { return AppServiceError.message(message) }
+                return AppServiceError.message("Не удалось удалить аккаунт.")
             default:
                 break
             }
@@ -566,6 +582,7 @@ final class AppSessionStore {
     var isAccessRevoked = false
     var isAvatarUploading = false
     var isOfflineMode = false
+    private(set) var didDeleteAccount = false
 
     init() {
         self.api = LumaWorkAuthAPI(config: AppConfig())
@@ -604,6 +621,7 @@ final class AppSessionStore {
         isOfflineMode = false
         do {
             let user = try await api.currentUser(token: session.token)
+            guard self.session?.token == session.token else { return }
             self.session = AppSession(token: session.token, user: user)
             try? LumaWorkSessionKeychain.saveSession(self.session!)
             email = user.email
@@ -611,6 +629,7 @@ final class AppSessionStore {
         } catch is CancellationError {
             return
         } catch {
+            guard self.session?.token == session.token else { return }
             switch AppErrorPresentation.classification(for: error) {
             case .cancellation:
                 return
@@ -673,6 +692,7 @@ final class AppSessionStore {
         do {
             let session = try await api.verifyCode(email: normalizedEmail, code: normalizedCode)
             try LumaWorkSessionKeychain.saveSession(session)
+            didDeleteAccount = false
             self.session = session
             email = session.user.email
             code = ""
@@ -694,21 +714,39 @@ final class AppSessionStore {
         isLoading = false
     }
 
+    func deleteAccount(confirmationEmail: String) async throws {
+        guard let session else { throw AppServiceError.message("Войдите в аккаунт заново.") }
+        let email = confirmationEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard email == session.user.email.lowercased() else {
+            throw AppServiceError.message("Почта подтверждения не совпадает с почтой аккаунта.")
+        }
+
+        try await api.deleteAccount(token: session.token, confirmationEmail: email)
+        guard self.session == nil || self.session?.user.id == session.user.id else { return }
+        UserDefaults.standard.removeObject(forKey: emailStorageKey)
+        self.email = ""
+        errorMessage = nil
+        didDeleteAccount = true
+        clearLocalSession()
+    }
+
     func uploadAvatar(imageData: Data, mimeType: String = "image/jpeg") async {
         guard let session else {
             errorMessage = "Требуется авторизация."
             return
         }
         isAvatarUploading = true
+        defer { isAvatarUploading = false }
         errorMessage = nil
         do {
             let user = try await api.uploadAvatar(token: session.token, imageData: imageData, mimeType: mimeType)
+            guard self.session?.token == session.token else { return }
             self.session = AppSession(token: session.token, user: user)
             try? LumaWorkSessionKeychain.saveSession(self.session!)
         } catch {
+            guard self.session?.token == session.token else { return }
             errorMessage = appUserFacingErrorMessage(error)
         }
-        isAvatarUploading = false
     }
 
     func deleteAvatar() async {
@@ -717,15 +755,17 @@ final class AppSessionStore {
             return
         }
         isAvatarUploading = true
+        defer { isAvatarUploading = false }
         errorMessage = nil
         do {
             let user = try await api.deleteAvatar(token: session.token)
+            guard self.session?.token == session.token else { return }
             self.session = AppSession(token: session.token, user: user)
             try? LumaWorkSessionKeychain.saveSession(self.session!)
         } catch {
+            guard self.session?.token == session.token else { return }
             errorMessage = appUserFacingErrorMessage(error)
         }
-        isAvatarUploading = false
     }
 
     func saveProfile(_ profile: UserProfileData) async {
@@ -734,15 +774,17 @@ final class AppSessionStore {
             return
         }
         isLoading = true
+        defer { isLoading = false }
         errorMessage = nil
         do {
             let user = try await api.saveProfile(token: session.token, profile: profile)
+            guard self.session?.token == session.token else { return }
             self.session = AppSession(token: session.token, user: user)
             try? LumaWorkSessionKeychain.saveSession(self.session!)
         } catch {
+            guard self.session?.token == session.token else { return }
             errorMessage = appUserFacingErrorMessage(error)
         }
-        isLoading = false
     }
 
     func syncRouteAddresses() async {
