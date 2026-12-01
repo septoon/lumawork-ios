@@ -6,7 +6,16 @@ struct RouteSettingsScreen: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var draft = RouteSettings.default
+    @State private var roundTripDraft: String?
     @State private var isSaving = false
+
+    private var roundTripKm: String {
+        roundTripDraft ?? sessionStore.userProfile.routeWarehouseHomeRoundTripKm ?? ""
+    }
+
+    private var validRoundTrip: Bool {
+        roundTripKm.utf8.count <= 8 && roundTripKm.utf8.allSatisfy { (48...57).contains($0) }
+    }
 
     var body: some View {
         AppScreen {
@@ -68,6 +77,21 @@ struct RouteSettingsScreen: View {
                     systemName: RouteEndpointKind.home.systemImage,
                     text: $draft.homeAddress
                 )
+
+                Divider()
+
+                RouteSettingsField(
+                    title: "Склад → дом → склад, км",
+                    systemName: "road.lanes",
+                    text: Binding(get: { roundTripKm }, set: { roundTripDraft = $0 }),
+                    keyboardType: .numberPad
+                )
+
+                Text(validRoundTrip
+                    ? "Прибавляется один раз за день в ГСМ-отчёте."
+                    : "Введите целое число от 0 до 99 999 999.")
+                    .font(.caption)
+                    .foregroundStyle(validRoundTrip ? AppTheme.mutedTint : Color.red)
             }
         }
         .navigationTitle("Маршрут")
@@ -79,6 +103,7 @@ struct RouteSettingsScreen: View {
                         AppHaptics.trigger()
                         save()
                     },
+                    isDisabled: !validRoundTrip,
                     isLoading: isSaving,
                     accessibilityLabel: "Сохранить маршрут"
                 )
@@ -94,11 +119,12 @@ struct RouteSettingsScreen: View {
             isSaving = true
             defer { isSaving = false }
             let original = mergedSettings()
-            if original.warehouseAddress != draft.warehouseAddress || original.homeAddress != draft.homeAddress {
-                var profile = sessionStore.userProfile
+            var profile = sessionStore.userProfile
+            let distanceUpdate = roundTripDraft == (profile.routeWarehouseHomeRoundTripKm ?? "") ? nil : roundTripDraft
+            if original.warehouseAddress != draft.warehouseAddress || original.homeAddress != draft.homeAddress || distanceUpdate != nil {
                 profile.routeWarehouseAddress = draft.warehouseAddress
                 profile.routeHomeAddress = draft.homeAddress
-                await sessionStore.saveProfile(profile)
+                await sessionStore.saveProfile(profile, routeRoundTripKm: distanceUpdate)
                 guard sessionStore.errorMessage == nil else { return }
             }
             routeStore.updateRouteSettings(draft)
@@ -125,6 +151,7 @@ private struct RouteSettingsField: View {
     let title: String
     let systemName: String
     @Binding var text: String
+    var keyboardType: UIKeyboardType = .default
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -133,6 +160,7 @@ private struct RouteSettingsField: View {
                 .foregroundStyle(AppTheme.mutedTint)
 
             TextField(title, text: $text)
+                .keyboardType(keyboardType)
                 .textInputAutocapitalization(.sentences)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)

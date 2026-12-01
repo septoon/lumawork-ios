@@ -197,6 +197,7 @@ struct UserProfileData: Codable, Hashable {
     var initialMileageKm: String?
     var routeWarehouseAddress: String?
     var routeHomeAddress: String?
+    var routeWarehouseHomeRoundTripKm: String?
 
     init(
         firstName: String? = nil,
@@ -219,7 +220,8 @@ struct UserProfileData: Codable, Hashable {
         enginePowerHp: String? = nil,
         initialMileageKm: String? = nil,
         routeWarehouseAddress: String? = nil,
-        routeHomeAddress: String? = nil
+        routeHomeAddress: String? = nil,
+        routeWarehouseHomeRoundTripKm: String? = nil
     ) {
         self.firstName = firstName
         self.lastName = lastName
@@ -242,6 +244,7 @@ struct UserProfileData: Codable, Hashable {
         self.initialMileageKm = initialMileageKm
         self.routeWarehouseAddress = routeWarehouseAddress
         self.routeHomeAddress = routeHomeAddress
+        self.routeWarehouseHomeRoundTripKm = routeWarehouseHomeRoundTripKm
     }
 
     static let empty = UserProfileData()
@@ -373,11 +376,13 @@ struct LumaWorkAuthAPI {
         return response.user
     }
 
-    func saveProfile(token: String, profile: UserProfileData) async throws -> AppUser {
+    func saveProfile(token: String, profile: UserProfileData, routeRoundTripKm: String? = nil) async throws -> AppUser {
+        var body = profile.requestBody
+        body["routeWarehouseHomeRoundTripKm"] = routeRoundTripKm
         let response: CurrentUserResponse = try await request(
             path: "/api/v2/profile",
             method: "PUT",
-            body: profile.requestBody,
+            body: body,
             token: token
         )
         return response.user
@@ -768,7 +773,7 @@ final class AppSessionStore {
         }
     }
 
-    func saveProfile(_ profile: UserProfileData) async {
+    func saveProfile(_ profile: UserProfileData, routeRoundTripKm: String? = nil) async {
         guard let session else {
             errorMessage = "Требуется авторизация."
             return
@@ -777,7 +782,7 @@ final class AppSessionStore {
         defer { isLoading = false }
         errorMessage = nil
         do {
-            let user = try await api.saveProfile(token: session.token, profile: profile)
+            let user = try await api.saveProfile(token: session.token, profile: profile, routeRoundTripKm: routeRoundTripKm)
             guard self.session?.token == session.token else { return }
             self.session = AppSession(token: session.token, user: user)
             try? LumaWorkSessionKeychain.saveSession(self.session!)
