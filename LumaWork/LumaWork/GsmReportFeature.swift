@@ -20,7 +20,6 @@ struct GsmReportResponse: Codable, Hashable {
 
 private struct GsmOdometerSuggestionResponse: Decodable {
     let month: String
-    let sourceMonth: String
     let startOdometer: Int?
 }
 
@@ -487,6 +486,8 @@ final class GsmProfileSettingsStore {
 struct GsmReportAPI {
     private struct RequestBody: Encodable {
         let month: String
+        let startOdometer: Int
+        let endOdometer: Int?
     }
 
     private static let monthPattern = #"^\d{4}-(0[1-9]|1[0-2])$"#
@@ -501,7 +502,7 @@ struct GsmReportAPI {
         self.session = session
     }
 
-    func sendReport(month: String) async throws -> GsmReportResponse {
+    func sendReport(month: String, startOdometer: Int, endOdometer: Int?) async throws -> GsmReportResponse {
         let normalizedMonth = month.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isValidMonth(normalizedMonth) else {
             throw AppServiceError.message("Месяц должен быть в формате YYYY-MM.")
@@ -517,7 +518,9 @@ struct GsmReportAPI {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONEncoder().encode(RequestBody(month: normalizedMonth))
+        request.httpBody = try JSONEncoder().encode(
+            RequestBody(month: normalizedMonth, startOdometer: startOdometer, endOdometer: endOdometer)
+        )
 
         let data: Data
         let response: URLResponse
@@ -553,13 +556,14 @@ struct GsmReportAPI {
         return result
     }
 
-    func fetchStartOdometerSuggestion(month: String) async throws -> Int? {
+    func fetchStartOdometerSuggestion(month: String, forReport: Bool = false) async throws -> Int? {
         let normalizedMonth = month.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isValidMonth(normalizedMonth) else {
             throw AppServiceError.message("Месяц должен быть в формате YYYY-MM.")
         }
+        let path = forReport ? "api/v2/gsm/report/start-odometer" : "api/v2/gsm/odometer-suggestion"
         guard let authToken, !authToken.isEmpty,
-              let endpoint = endpointURL(path: "api/v2/gsm/odometer-suggestion"),
+              let endpoint = endpointURL(path: path),
               var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
             throw AppServiceError.message("Требуется авторизация.")
         }
@@ -575,7 +579,7 @@ struct GsmReportAPI {
         let (data, response) = try await session.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse,
               (200 ..< 300).contains(httpResponse.statusCode) else {
-            throw AppServiceError.message(backendMessage(from: data) ?? "Не удалось получить одометр из прошлого отчёта.")
+            throw AppServiceError.message(backendMessage(from: data) ?? "Не удалось загрузить одометр.")
         }
         let suggestion = try JSONDecoder().decode(GsmOdometerSuggestionResponse.self, from: data)
         guard suggestion.month == normalizedMonth else { return nil }
@@ -677,7 +681,11 @@ final class GsmReportStore {
         }
     }
 
-    func send(month: String) async -> SendOutcome {
+    func reportStartOdometer(for month: String) async throws -> Int? {
+        try await api.fetchStartOdometerSuggestion(month: month, forReport: true)
+    }
+
+    func send(month: String, startOdometer: Int, endOdometer: Int?) async -> SendOutcome {
         guard !isSending else { return .cancelled }
 
         let normalizedMonth = month.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -694,13 +702,14 @@ final class GsmReportStore {
         defer { isSending = false }
 
         do {
-            let response = try await api.sendReport(month: normalizedMonth)
+            let response = try await api.sendReport(month: normalizedMonth, startOdometer: startOdometer, endOdometer: endOdometer)
             if response.skipEmail != true, !response.confirmsEmailDelivery {
                 let message = "ГСМ отчет сформирован, но письмо не отправлено. Повторите попытку."
                 errorMessage = message
                 return .failure(message)
             }
             let message = successMessage(from: response)
+            invalidateOdometerSuggestions()
             notice = message
             return .success(message)
         } catch is CancellationError {
@@ -749,6 +758,10 @@ struct GsmReportScreen: View {
     @State var store: GsmReportStore
     @State private var selectedYear: Int
     @State private var selectedMonth: Int
+    @State private var odometer = ""
+    @State private var endOdometerText = ""
+    @State private var loadedOdometerMonth: String?
+    @State private var odometerLoadFailed = false
     private let onFinished: () -> Void
 
     init(
@@ -765,6 +778,13 @@ struct GsmReportScreen: View {
     }
 
     var body: some View {
+        let month = monthKey
+        let valuesReady = loadedOdometerMonth == month
+        let startOdometer = valuesReady ? Int32(odometer) : nil
+        let endOdometer = valuesReady ? Int32(endOdometerText) : nil
+        let reversedOdometers = startOdometer.map { start in endOdometer.map { $0 < start } ?? false } ?? false
+        let canSend = !store.isSending && startOdometer != nil &&
+            (endOdometerText.isEmpty || endOdometer != nil) && !reversedOdometers
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -809,10 +829,39 @@ struct GsmReportScreen: View {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .stroke(AppTheme.border, lineWidth: 1)
                     )
+                    .disabled(store.isSending)
+
+                    VStack(alignment: .leading, spacing: 7) {
+                        odometerField("Стартовый одометр, км", text: $odometer, placeholder: valuesReady ? "Введите пробег" : "Загрузка…")
+                        if valuesReady, odometerLoadFailed {
+                            Text("Не удалось загрузить одометр. Введите пробег вручную.")
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.mutedTint)
+                        }
+                        if valuesReady, !odometer.isEmpty, startOdometer == nil {
+                            Text("Введите значение до 2 147 483 647 км.")
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.dangerTint)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 7) {
+                        odometerField("Конечный одометр, км", text: $endOdometerText, placeholder: "Необязательно")
+                        if valuesReady, !endOdometerText.isEmpty, endOdometer == nil {
+                            Text("Введите значение до 2 147 483 647 км.")
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.dangerTint)
+                        } else if reversedOdometers {
+                            Text("Конечный одометр должен быть не меньше стартового.")
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.dangerTint)
+                        }
+                    }
 
                     Button {
+                        guard canSend, let startOdometer else { return }
                         Task {
-                            await sendReport()
+                            await sendReport(month: month, startOdometer: Int(startOdometer), endOdometer: endOdometer.map(Int.init))
                         }
                     } label: {
                         HStack(spacing: 10) {
@@ -826,7 +875,7 @@ struct GsmReportScreen: View {
                         }
                     }
                     .buttonStyle(AppActionButtonStyle())
-                    .disabled(store.isSending || !GsmReportAPI.isValidMonth(monthKey))
+                    .disabled(!canSend)
                 }
                 .padding(18)
                 .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -841,17 +890,55 @@ struct GsmReportScreen: View {
         .navigationTitle("ГСМ")
         .navigationBarTitleDisplayMode(.inline)
         .appSidebarBackButton()
+        .scrollDismissesKeyboard(.interactively)
+        .task(id: month) {
+            loadedOdometerMonth = nil
+            endOdometerText = ""
+            do {
+                let value = try await store.reportStartOdometer(for: month)
+                guard !Task.isCancelled, monthKey == month else { return }
+                odometer = value.map(String.init) ?? ""
+                odometerLoadFailed = false
+            } catch {
+                guard !Task.isCancelled, monthKey == month else { return }
+                odometer = ""
+                odometerLoadFailed = true
+            }
+            loadedOdometerMonth = month
+        }
+    }
+
+    private func odometerField(_ title: String, text: Binding<String>, placeholder: String) -> some View {
+        let isReady = loadedOdometerMonth == monthKey
+        return VStack(alignment: .leading, spacing: 7) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(AppTheme.mutedTint)
+            TextField(placeholder, text: Binding(
+                get: { isReady ? text.wrappedValue : "" },
+                set: { value in
+                    if value.count <= 10, value.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                        text.wrappedValue = value
+                    }
+                }
+            ))
+            .accessibilityLabel(title)
+            .keyboardType(.numberPad)
+            .padding(12)
+            .background(AppTheme.softFill.opacity(0.66), in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.border, lineWidth: 1))
+            .disabled(!isReady || store.isSending)
+        }
     }
 
     @MainActor
-    private func sendReport() async {
-        switch await store.send(month: monthKey) {
+    private func sendReport(month: String, startOdometer: Int, endOdometer: Int?) async {
+        switch await store.send(month: month, startOdometer: startOdometer, endOdometer: endOdometer) {
         case let .success(message):
             AppBannerCenter.shared.show(message, style: .success)
             onFinished()
         case let .failure(message):
             AppBannerCenter.shared.show(message, style: .error)
-            onFinished()
         case .cancelled:
             break
         }
