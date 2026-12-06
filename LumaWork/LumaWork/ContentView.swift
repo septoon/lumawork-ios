@@ -268,6 +268,8 @@ struct ContentView: View {
             } else {
                 SimpleOneAuthorizationRequiredScreen(title: "FTP")
             }
+        case .network:
+            EngineerNetworkScreen(authToken: sessionStore.authToken)
         case .salary:
             SalaryScreen(
                 store: stores.salaryStore,

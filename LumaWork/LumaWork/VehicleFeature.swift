@@ -143,7 +143,11 @@ struct VehicleDraft: Hashable {
     }
 
     var payload: [String: Any] {
-        [
+        func number(_ value: String) -> Int? {
+            Int(value.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+
+        return [
             "licensePlate": licensePlate,
             "vin": vin,
             "sts": sts,
@@ -151,12 +155,12 @@ struct VehicleDraft: Hashable {
             "make": make,
             "model": model,
             "generation": generation,
-            "year": Int(year) as Any,
+            "year": number(year) as Any,
             "bodyType": bodyType,
             "colorName": colorName,
-            "currentMileageKm": Int(currentMileageKm) as Any,
-            "engineVolumeCm3": Int(engineVolumeCm3) as Any,
-            "enginePowerHp": Int(enginePowerHp) as Any,
+            "currentMileageKm": number(currentMileageKm) as Any,
+            "engineVolumeCm3": number(engineVolumeCm3) as Any,
+            "enginePowerHp": number(enginePowerHp) as Any,
             "customName": customName,
             "isPrimary": isPrimary
         ].compactMapValues { value in
@@ -167,14 +171,14 @@ struct VehicleDraft: Hashable {
     }
 }
 
-enum VehicleInputValidation {
+nonisolated enum VehicleInputValidation {
     private static let latinToCyrillic: [Character: Character] = [
         "A": "А", "B": "В", "E": "Е", "K": "К", "M": "М", "H": "Н",
         "O": "О", "P": "Р", "C": "С", "T": "Т", "Y": "У", "X": "Х"
     ]
     private static let cyrillicToLatin = Dictionary(uniqueKeysWithValues: latinToCyrillic.map { ($0.value, $0.key) })
-    private static let plateLetters = CharacterSet(charactersIn: "АВЕКМНОРСТУХ")
-    private static let plateDigits = Set("0123456789")
+    static let plateLetters = "АВЕКМНОРСТУХ"
+    static let plateDigits = "1234567890"
     private static let vinCharacters = Set("ABCDEFGHJKLMNPRSTUVWXYZ0123456789")
 
     static func canonicalPlate(_ value: String) -> String {
@@ -184,12 +188,12 @@ enum VehicleInputValidation {
     static func formatPlate(_ value: String) -> String {
         let normalized = value.uppercased().compactMap { character -> Character? in
             if let mapped = latinToCyrillic[character] { return mapped }
-            return plateDigits.contains(character) || String(character).rangeOfCharacter(from: plateLetters) != nil ? character : nil
+            return plateDigits.contains(character) || plateLetters.contains(character) ? character : nil
         }
         var masked: [Character] = []
         for character in normalized where masked.count < 9 {
             let expectsLetter = masked.count == 0 || masked.count == 4 || masked.count == 5
-            let isLetter = String(character).rangeOfCharacter(from: plateLetters) != nil
+            let isLetter = plateLetters.contains(character)
             let isDigit = plateDigits.contains(character)
             if (expectsLetter && isLetter) || (!expectsLetter && isDigit) {
                 masked.append(character)
@@ -203,8 +207,19 @@ enum VehicleInputValidation {
     static func plateError(_ value: String) -> String? {
         let compact = value.replacingOccurrences(of: " ", with: "")
         guard !compact.isEmpty else { return "Введите государственный номер." }
-        let pattern = #"^[АВЕКМНОРСТУХ]\d{3}[АВЕКМНОРСТУХ]{2}(\d{2,3})?$"#
+        let pattern = "^[\(plateLetters)][0-9]{3}[\(plateLetters)]{2}([0-9]{2,3})?$"
         return compact.range(of: pattern, options: .regularExpression) == nil ? "Пример: А123ВС 82 или А123ВС 777." : nil
+    }
+
+    static func editPlate(_ value: String, range: NSRange, replacement: String) -> (text: String, cursor: Int)? {
+        guard let selection = Range(range, in: value) else { return nil }
+        let prefix = String(value[..<selection.lowerBound]) + replacement
+        let formattedPrefix = formatPlate(prefix)
+        let originalPrefix = formatPlate(String(value[..<selection.lowerBound]))
+        if !replacement.isEmpty && formattedPrefix == originalPrefix { return nil }
+
+        let formatted = formatPlate(prefix + value[selection.upperBound...])
+        return (formatted, formattedPrefix.utf16.count)
     }
 
     static func normalizedVIN(_ value: String) -> String {
@@ -916,7 +931,7 @@ struct AddVehicleFlow: View {
     enum Step: Int, CaseIterable { case plate, vin, identity, details, review }
     private struct SummarySpec: Identifiable {
         let label: String
-        let value: String
+        let value: String?
         var id: String { label }
     }
     @Environment(\.dismiss) private var dismiss
@@ -926,6 +941,8 @@ struct AddVehicleFlow: View {
     @State private var draft: VehicleDraft
     @State private var isEditingExisting = false
     @State private var showsDiscardConfirmation = false
+    @State private var creationError: String?
+    @FocusState private var focusedField: String?
 
     init(store: VehicleStore, editingVehicle: Vehicle? = nil) {
         self.store = store
@@ -949,31 +966,47 @@ struct AddVehicleFlow: View {
                             AppNoticeBanner(text: error, tint: AppTheme.dangerTint, isCritical: true)
                         }
                     } else {
-                        ProgressView(value: Double(step.rawValue + 1), total: Double(Step.allCases.count))
+                        VStack(alignment: .leading, spacing: 8) {
+                            ProgressView(value: Double(step.rawValue + 1), total: Double(Step.allCases.count))
+                            Text("Шаг \(step.rawValue + 1) из \(Step.allCases.count)")
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.mutedTint)
+                        }
                         stepContent
-                        if let error = currentError {
-                            AppNoticeBanner(text: error, tint: AppTheme.dangerTint, isCritical: true)
+                            .id(step)
+                        if let error = creationError ?? currentError {
+                            Text(error)
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.dangerTint)
                         }
                     }
                     if let vehicleID = editingVehicle?.id {
                         VehicleDocumentsSection(store: store, vehicleID: vehicleID)
                     }
-                    if let error = store.errorMessage { AppNoticeBanner(text: error, tint: AppTheme.dangerTint, isCritical: true) }
+                    if editingVehicle != nil, let error = store.errorMessage {
+                        AppNoticeBanner(text: error, tint: AppTheme.dangerTint, isCritical: true)
+                    }
                 }.padding(20)
             }
             .background(AppTheme.background.ignoresSafeArea())
             .navigationTitle(navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(hasUnsavedChanges)
+            .overlay(alignment: .bottom) {
+                AppGlobalBannerHost(center: .shared)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if editingVehicle == nil, step != .plate {
                         Button {
+                            focusedField = nil
+                            creationError = nil
                             step = Step(rawValue: step.rawValue - 1) ?? .plate
                         } label: {
                             Image(systemName: "chevron.left")
                         }
                         .accessibilityLabel("Назад")
+                        .disabled(store.isSaving)
                     } else {
                         ModalCloseButton(action: requestClose)
                     }
@@ -1012,6 +1045,7 @@ struct AddVehicleFlow: View {
                 Button(editingVehicle == nil ? "Удалить" : "Не сохранять", role: .destructive) { dismiss() }
                 Button("Продолжить заполнение", role: .cancel) {}
             }
+            .onChange(of: draft) { _, _ in creationError = nil }
         }
     }
 
@@ -1031,17 +1065,27 @@ struct AddVehicleFlow: View {
                 }
                 .frame(height: 190)
 
-                if let plate = vehicle.licensePlate {
-                    Text(plate)
-                        .font(.system(.subheadline, design: .monospaced).weight(.semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(.ultraThinMaterial, in: Capsule())
+                if let plate = cleanValue(vehicle.licensePlate) {
+                    copyableSummaryValue(plate, label: "Госномер") {
+                        Text(plate)
+                            .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
                 }
 
                 HStack(spacing: 8) {
-                    summaryChip(vehicle.year.map(String.init) ?? "Год не указан", systemName: "calendar")
-                    summaryChip(cleanValue(vehicle.colorName), systemName: "paintpalette")
+                    let year = vehicle.year.map(String.init)
+                    let color = cleanValue(vehicle.colorName)
+                    copyableSummaryValue(year, label: "Год выпуска") {
+                        summaryChip(year ?? "Год не указан", systemName: "calendar")
+                    }
+                    copyableSummaryValue(color, label: "Цвет") {
+                        summaryChip(color ?? "Не указано", systemName: "paintpalette")
+                    }
                     if vehicle.isPrimary {
                         summaryChip("Основной", systemName: "star.fill")
                     }
@@ -1076,9 +1120,9 @@ struct AddVehicleFlow: View {
                 title: "Параметры",
                 systemName: "gauge.with.dots.needle.50percent",
                 specs: [
-                    SummarySpec(label: "Пробег", value: vehicle.currentMileageKm.map { "\($0) км" } ?? "Не указано"),
-                    SummarySpec(label: "Объём", value: vehicle.engineVolumeCm3.map { "\($0) см³" } ?? "Не указано"),
-                    SummarySpec(label: "Мощность", value: vehicle.enginePowerHp.map { "\($0) л.с." } ?? "Не указано"),
+                    SummarySpec(label: "Пробег", value: vehicle.currentMileageKm.map { "\($0) км" }),
+                    SummarySpec(label: "Объём", value: vehicle.engineVolumeCm3.map { "\($0) см³" }),
+                    SummarySpec(label: "Мощность", value: vehicle.enginePowerHp.map { "\($0) л.с." }),
                     SummarySpec(label: "Цвет", value: cleanValue(vehicle.colorName))
                 ]
             )
@@ -1113,11 +1157,15 @@ struct AddVehicleFlow: View {
                         Text(spec.label)
                             .font(.caption)
                             .foregroundStyle(AppTheme.mutedTint)
-                        Text(spec.value)
-                            .font(monospaced ? .system(.body, design: .monospaced).weight(.semibold) : .body.weight(.semibold))
-                            .foregroundStyle(AppTheme.ink)
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.72)
+                        copyableSummaryValue(spec.value, label: spec.label) {
+                            Text(spec.value?.components(separatedBy: .newlines).joined(separator: " ") ?? "Не указано")
+                                .font(.system(.body, design: monospaced ? .monospaced : .default).weight(.semibold))
+                                .foregroundStyle(AppTheme.ink)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.65)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
                     }
                     .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
                 }
@@ -1126,17 +1174,39 @@ struct AddVehicleFlow: View {
     }
 
     private func summaryChip(_ title: String, systemName: String) -> some View {
-        Label(title, systemImage: systemName)
+        Label(title.components(separatedBy: .newlines).joined(separator: " "), systemImage: systemName)
             .font(.caption.weight(.semibold))
             .foregroundStyle(AppTheme.ink)
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
             .padding(.horizontal, 11)
             .padding(.vertical, 7)
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(Capsule().stroke(AppTheme.border, lineWidth: 1))
     }
 
-    private func cleanValue(_ value: String?) -> String {
-        value?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfBlank ?? "Не указано"
+    @ViewBuilder
+    private func copyableSummaryValue<Content: View>(
+        _ value: String?,
+        label: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        if let value {
+            Button {
+                AppClipboard.copy(value, deduplicateFeedback: false)
+            } label: {
+                content()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("\(label): \(value)"))
+            .accessibilityHint("Копирует значение")
+        } else {
+            content()
+        }
+    }
+
+    private func cleanValue(_ value: String?) -> String? {
+        value?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfBlank
     }
 
     private var existingVehicleEditor: some View {
@@ -1163,7 +1233,9 @@ struct AddVehicleFlow: View {
     @ViewBuilder private var stepContent: some View {
         switch step {
         case .plate:
-            plateInput
+            field("Государственный номер") {
+                VehiclePlateTextField(text: $draft.licensePlate, canAdvance: currentError == nil, onAdvance: advance)
+            }
             Text("Можно продолжить без региона и дописать его позже.").font(.footnote).foregroundStyle(AppTheme.mutedTint)
         case .vin:
             vinInput
@@ -1181,14 +1253,14 @@ struct AddVehicleFlow: View {
             input("Текущий пробег, км", text: $draft.currentMileageKm, keyboard: .numberPad)
             input("Объём двигателя, см³", text: $draft.engineVolumeCm3, keyboard: .numberPad)
             input("Мощность, л.с.", text: $draft.enginePowerHp, keyboard: .numberPad)
-            input("Моё название (необязательно)", text: $draft.customName, capitalization: .sentences)
+            input("Моё название (необязательно)", text: $draft.customName, capitalization: .words)
             Toggle("Основной автомобиль", isOn: $draft.isPrimary).tint(AppTheme.primaryTint)
         case .review:
-            reviewRow("Автомобиль", [draft.make, draft.model, draft.generation].filter { !$0.isEmpty }.joined(separator: " "))
+            reviewRow("Автомобиль", joinedValues([draft.make, draft.model, draft.generation], separator: " "))
             reviewRow("Госномер", draft.licensePlate)
             reviewRow("VIN", draft.vin.nilIfBlank ?? "Не указан")
             reviewRow("Год", draft.year.nilIfBlank ?? "Не указан")
-            reviewRow("Кузов и цвет", [draft.bodyType, draft.colorName].filter { !$0.isEmpty }.joined(separator: ", ").nilIfBlank ?? "Не указаны")
+            reviewRow("Кузов и цвет", joinedValues([draft.bodyType, draft.colorName], separator: ", ").nilIfBlank ?? "Не указаны")
         }
     }
 
@@ -1218,7 +1290,7 @@ struct AddVehicleFlow: View {
         switch step {
         case .plate: VehicleInputValidation.plateError(draft.licensePlate)
         case .vin: VehicleInputValidation.vinError(draft.vin)
-        case .identity: draft.make.trimmingCharacters(in: .whitespaces).isEmpty || draft.model.trimmingCharacters(in: .whitespaces).isEmpty ? "Укажите марку и модель." : nil
+        case .identity: identityError
         case .details, .review: nil
         }
     }
@@ -1233,9 +1305,11 @@ struct AddVehicleFlow: View {
     private var existingEditorError: String? {
         VehicleInputValidation.plateError(draft.licensePlate)
             ?? VehicleInputValidation.vinError(draft.vin)
-            ?? (draft.make.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "Укажите марку и модель."
-                : nil)
+            ?? identityError
+    }
+
+    private var identityError: String? {
+        draft.make.nilIfBlank == nil || draft.model.nilIfBlank == nil ? "Укажите марку и модель." : nil
     }
 
     private var hasUnsavedChanges: Bool {
@@ -1246,16 +1320,27 @@ struct AddVehicleFlow: View {
     }
 
     private func requestClose() {
+        guard !store.isSaving else { return }
         if hasUnsavedChanges { showsDiscardConfirmation = true }
         else { dismiss() }
     }
 
     private func advance() {
-        guard currentError == nil else { AppHaptics.trigger(.error); return }
+        guard currentError == nil, !store.isSaving else { return }
+        focusedField = nil
+        creationError = nil
         if step == .review {
+            if let error = existingEditorError {
+                creationError = error
+                return
+            }
             Task {
-                let saved = await store.create(draft)
-                if saved { dismiss() }
+                if await store.create(draft) {
+                    dismiss()
+                    AppBannerCenter.shared.show("Автомобиль добавлен.", style: .success)
+                } else {
+                    creationError = store.errorMessage
+                }
             }
         } else {
             withAnimation(.easeInOut(duration: 0.2)) { step = Step(rawValue: step.rawValue + 1) ?? .review }
@@ -1283,16 +1368,27 @@ struct AddVehicleFlow: View {
         keyboard: UIKeyboardType = .default,
         monospaced: Bool = false
     ) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(title).font(.footnote.weight(.semibold)).foregroundStyle(AppTheme.mutedTint)
+        field(title) {
             TextField(placeholder ?? title, text: text)
                 .textInputAutocapitalization(capitalization)
                 .keyboardType(keyboard)
                 .autocorrectionDisabled()
                 .font(monospaced ? .system(.body, design: .monospaced) : .body)
+                .focused($focusedField, equals: title)
+        }
+    }
+
+    private func field<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title).font(.footnote.weight(.semibold)).foregroundStyle(AppTheme.mutedTint)
+            content()
                 .padding(13).background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.border, lineWidth: 1))
         }
+    }
+
+    private func joinedValues(_ values: [String], separator: String) -> String {
+        values.compactMap(\.nilIfBlank).joined(separator: separator)
     }
 
     private func reviewRow(_ title: String, _ value: String) -> some View {

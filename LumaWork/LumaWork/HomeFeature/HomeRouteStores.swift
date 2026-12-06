@@ -174,6 +174,10 @@ struct RouteMonthlyMileage: Hashable {
     private var reportRecord: RouteDayRecord {
         var report = record
         report.distanceKm = reportDistanceKm
+        report.startEndpointKind = report.startEndpointKind
+            ?? knownEndpointKind(for: endpointAddress(for: .start), settings: routeSettings)
+        report.finishEndpointKind = report.finishEndpointKind
+            ?? knownEndpointKind(for: endpointAddress(for: .finish), settings: routeSettings)
         return report
     }
 
@@ -384,6 +388,8 @@ struct RouteMonthlyMileage: Hashable {
             let normalizedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
             if record.stops[index].address.trimmingCharacters(in: .whitespacesAndNewlines) != normalizedAddress {
                 shouldInvalidateDistance = true
+                if index == endpointIndex(for: .start) { record.startEndpointKind = nil }
+                if index == endpointIndex(for: .finish) { record.finishEndpointKind = nil }
             }
             record.stops[index].address = address
         }
@@ -463,6 +469,7 @@ struct RouteMonthlyMileage: Hashable {
         endpointEditRevision += 1
         hasAutomaticStart = false
         record.hasManualEndpointSelection = true
+        setEndpointSnapshot(for: role, kind: kind)
         if record.stops[index].address.normalizedRouteEndpointAddress() != address.normalizedRouteEndpointAddress() {
             record.stops[index].address = address
             invalidateCalculatedDistance()
@@ -957,6 +964,7 @@ struct RouteMonthlyMileage: Hashable {
                 let inherited = storage.newDay(for: record.date, workType: record.workType, history: remoteRecords)
                 if record.stops.first?.address != inherited.stops.first?.address, !record.stops.isEmpty {
                     record.stops[0].address = inherited.stops[0].address
+                    record.startEndpointKind = nil
                     invalidateCalculatedDistance()
                     persistCurrentRecord()
                 }
@@ -1061,6 +1069,7 @@ struct RouteMonthlyMileage: Hashable {
             guard !newAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             if record.stops[index].address.normalizedRouteEndpointAddress() != newAddress.normalizedRouteEndpointAddress() {
                 record.stops[index].address = newAddress
+                setEndpointSnapshot(for: role, kind: kind)
                 didChange = true
             }
         }
@@ -1071,13 +1080,24 @@ struct RouteMonthlyMileage: Hashable {
         }
     }
 
-    private func endpointKind(for address: String, settings: RouteSettings) -> RouteEndpointKind {
-        let normalizedAddress = address.normalizedRouteEndpointAddress()
-        let home = settings.homeAddress.normalizedRouteEndpointAddress()
-        if !home.isEmpty, normalizedAddress == home {
-            return .home
+    private func setEndpointSnapshot(for role: RouteEndpointRole, kind: RouteEndpointKind) {
+        switch role {
+        case .start: record.startEndpointKind = kind
+        case .finish: record.finishEndpointKind = kind
         }
-        return .warehouse
+    }
+
+    private func endpointKind(for address: String, settings: RouteSettings) -> RouteEndpointKind {
+        knownEndpointKind(for: address, settings: settings) ?? .warehouse
+    }
+
+    private func knownEndpointKind(for address: String, settings: RouteSettings) -> RouteEndpointKind? {
+        let normalizedAddress = address.normalizedRouteEndpointAddress()
+        guard !normalizedAddress.isEmpty else { return nil }
+        let home = settings.homeAddress.normalizedRouteEndpointAddress()
+        if normalizedAddress == home { return .home }
+        let warehouse = settings.address(for: .warehouse).normalizedRouteEndpointAddress()
+        return normalizedAddress == warehouse ? .warehouse : nil
     }
 }
 

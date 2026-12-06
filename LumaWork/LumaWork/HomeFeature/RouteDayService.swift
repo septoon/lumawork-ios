@@ -173,7 +173,7 @@ struct RouteDayService {
     }
 
     private func buildSendPayload(record: RouteDayRecord, date: String) -> [String: Any] {
-        [
+        var payload: [String: Any] = [
             "date": date,
             "workType": record.workType.rawValue,
             "distanceKm": record.distanceKm as Any,
@@ -195,6 +195,9 @@ struct RouteDayService {
                 ]
             }
         ]
+        payload["startEndpointKind"] = record.startEndpointKind?.rawValue
+        payload["finishEndpointKind"] = record.finishEndpointKind?.rawValue
+        return payload
     }
 
     private func statusLabel(for status: RouteStopStatus) -> String {
@@ -313,7 +316,9 @@ struct RouteDayService {
             fuelDate: stringValue(raw["fuelDate"]).nilIfEmpty ?? stringValue(raw["fuel_date"]).nilIfEmpty,
             fuelLiters: doubleValue(raw["fuelLiters"]) ?? doubleValue(raw["fuel_liters"]),
             fuelCostRub: doubleValue(raw["fuelCostRub"]) ?? doubleValue(raw["fuel_cost_rub"]),
-            sent: (raw["sent"] as? Bool) ?? false
+            sent: (raw["sent"] as? Bool) ?? false,
+            startEndpointKind: RouteEndpointKind(rawValue: stringValue(raw["startEndpointKind"])),
+            finishEndpointKind: RouteEndpointKind(rawValue: stringValue(raw["finishEndpointKind"]))
         )
     }
 

@@ -5,16 +5,26 @@ struct RouteSettingsScreen: View {
     let sessionStore: AppSessionStore
 
     @Environment(\.dismiss) private var dismiss
-    @State private var draft = RouteSettings.default
-    @State private var roundTripDraft: String?
+    @State private var mapsProviderDraft: RouteMapsProvider?
+    @State private var warehouseDraft: String?
+    @State private var homeDraft: String?
+    @State private var distanceDrafts: [RouteMileageField: String] = [:]
+    @State private var estimateNonWorkingMileageDraft: Bool?
     @State private var isSaving = false
+    @State private var saveError: String?
 
-    private var roundTripKm: String {
-        roundTripDraft ?? sessionStore.userProfile.routeWarehouseHomeRoundTripKm ?? ""
+    private var mapsProvider: RouteMapsProvider {
+        mapsProviderDraft ?? routeStore.routeSettings.mapsProvider
     }
 
-    private var validRoundTrip: Bool {
-        roundTripKm.utf8.count <= 8 && roundTripKm.utf8.allSatisfy { (48...57).contains($0) }
+    private var validMileage: Bool {
+        distanceDrafts.values.allSatisfy { value in
+            value.utf8.count <= 8 && value.utf8.allSatisfy { (48...57).contains($0) }
+        }
+    }
+
+    private var estimateNonWorkingMileage: Bool {
+        estimateNonWorkingMileageDraft ?? sessionStore.userProfile.routeEstimateNonWorkingMileage ?? false
     }
 
     var body: some View {
@@ -25,7 +35,7 @@ struct RouteSettingsScreen: View {
                 ForEach(RouteMapsProvider.allCases) { provider in
                     Button {
                         AppHaptics.trigger()
-                        draft.mapsProvider = provider
+                        mapsProviderDraft = provider
                     } label: {
                         HStack(spacing: 12) {
                             Image(provider == .apple ? "AppleMapsIcon" : "YandexMapsIcon")
@@ -40,21 +50,21 @@ struct RouteSettingsScreen: View {
                             Spacer(minLength: 8)
                             Image(systemName: "checkmark")
                                 .foregroundStyle(AppTheme.primaryTint)
-                                .opacity(draft.mapsProvider == provider ? 1 : 0)
+                                .opacity(mapsProvider == provider ? 1 : 0)
                         }
                         .font(.subheadline.weight(.semibold))
                         .frame(minHeight: 36)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityAddTraits(draft.mapsProvider == provider ? .isSelected : [])
+                    .accessibilityAddTraits(mapsProvider == provider ? .isSelected : [])
 
                     if provider != RouteMapsProvider.allCases.last {
                         Divider()
                     }
                 }
 
-                Text(draft.mapsProvider == .apple
+                Text(mapsProvider == .apple
                     ? "Пробег рассчитывается автоматически и отправляется в отчёте за день."
                     : "Введите пробег дня вручную перед отправкой отчёта.")
                     .font(.caption)
@@ -67,7 +77,10 @@ struct RouteSettingsScreen: View {
                 RouteSettingsField(
                     title: "Склад",
                     systemName: RouteEndpointKind.warehouse.systemImage,
-                    text: $draft.warehouseAddress
+                    text: Binding(
+                        get: { warehouseDraft ?? mergedSettings().warehouseAddress },
+                        set: { warehouseDraft = $0 }
+                    )
                 )
 
                 Divider()
@@ -75,25 +88,53 @@ struct RouteSettingsScreen: View {
                 RouteSettingsField(
                     title: "Дом",
                     systemName: RouteEndpointKind.home.systemImage,
-                    text: $draft.homeAddress
+                    text: Binding(
+                        get: { homeDraft ?? mergedSettings().homeAddress },
+                        set: { homeDraft = $0 }
+                    )
                 )
+            }
 
-                Divider()
+            AppSectionHeader(title: "Пробег для ГСМ")
 
-                RouteSettingsField(
-                    title: "Склад → дом → склад, км",
-                    systemName: "road.lanes",
-                    text: Binding(get: { roundTripKm }, set: { roundTripDraft = $0 }),
-                    keyboardType: .numberPad
+            AppCard {
+                ForEach(RouteMileageField.allCases) { field in
+                    RouteSettingsField(
+                        title: field.title,
+                        systemName: field.systemImage,
+                        text: Binding(
+                            get: { distanceDrafts[field] ?? field.value(in: sessionStore.userProfile) ?? "" },
+                            set: { distanceDrafts[field] = $0 }
+                        ),
+                        keyboardType: .numberPad
+                    )
+                    Divider()
+                }
+
+                Toggle(
+                    "Оценивать пробег в выходные и отпуске",
+                    isOn: Binding(get: { estimateNonWorkingMileage }, set: { estimateNonWorkingMileageDraft = $0 })
                 )
+                .tint(AppTheme.primaryTint)
 
-                Text(validRoundTrip
-                    ? "Прибавляется один раз за день в ГСМ-отчёте."
-                    : "Введите целое число от 0 до 99 999 999.")
+                Text("В ГСМ-отчёте учитываются дни без маршрутов между выездами.")
                     .font(.caption)
-                    .foregroundStyle(validRoundTrip ? AppTheme.mutedTint : Color.red)
+                    .foregroundStyle(AppTheme.mutedTint)
+
+                if !validMileage {
+                    Text("Введите целое число от 0 до 99 999 999.")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.dangerTint)
+                }
+            }
+
+            if let saveError {
+                Text(saveError)
+                    .font(.footnote)
+                    .foregroundStyle(AppTheme.dangerTint)
             }
         }
+        .disabled(isSaving)
         .navigationTitle("Маршрут")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -103,31 +144,48 @@ struct RouteSettingsScreen: View {
                         AppHaptics.trigger()
                         save()
                     },
-                    isDisabled: !validRoundTrip,
+                    isDisabled: !validMileage,
                     isLoading: isSaving,
                     accessibilityLabel: "Сохранить маршрут"
                 )
             }
         }
-        .task {
-            draft = mergedSettings()
-        }
     }
 
     private func save() {
+        guard validMileage, !isSaving else { return }
+        isSaving = true
+        saveError = nil
         Task {
-            isSaving = true
             defer { isSaving = false }
             let original = mergedSettings()
-            var profile = sessionStore.userProfile
-            let distanceUpdate = roundTripDraft == (profile.routeWarehouseHomeRoundTripKm ?? "") ? nil : roundTripDraft
-            if original.warehouseAddress != draft.warehouseAddress || original.homeAddress != draft.homeAddress || distanceUpdate != nil {
-                profile.routeWarehouseAddress = draft.warehouseAddress
-                profile.routeHomeAddress = draft.homeAddress
-                await sessionStore.saveProfile(profile, routeRoundTripKm: distanceUpdate)
-                guard sessionStore.errorMessage == nil else { return }
+            let profile = sessionStore.userProfile
+            var changes: [String: String] = [:]
+            for (field, value) in distanceDrafts where value != (field.value(in: profile) ?? "") {
+                changes[field.rawValue] = value
             }
-            routeStore.updateRouteSettings(draft)
+            if let choice = estimateNonWorkingMileageDraft, choice != (profile.routeEstimateNonWorkingMileage ?? false) {
+                changes["routeEstimateNonWorkingMileage"] = String(choice)
+            }
+            if let warehouseDraft, warehouseDraft != original.warehouseAddress {
+                changes["routeWarehouseAddress"] = warehouseDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let homeDraft, homeDraft != original.homeAddress {
+                changes["routeHomeAddress"] = homeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let selectedMapsProvider = mapsProvider
+            if !changes.isEmpty {
+                await sessionStore.saveProfile(profile, routeSettingsChanges: changes)
+                if let error = sessionStore.errorMessage {
+                    saveError = error
+                    return
+                }
+            }
+            var settings = mergedSettings()
+            settings.warehouseAddress = changes["routeWarehouseAddress"] ?? settings.warehouseAddress
+            settings.homeAddress = changes["routeHomeAddress"] ?? settings.homeAddress
+            settings.mapsProvider = selectedMapsProvider
+            routeStore.updateRouteSettings(settings)
             dismiss()
         }
     }
@@ -144,6 +202,38 @@ struct RouteSettingsScreen: View {
         }
 
         return settings
+    }
+}
+
+private enum RouteMileageField: String, CaseIterable, Identifiable {
+    case homeToWarehouse = "routeHomeToWarehouseKm"
+    case warehouseToHome = "routeWarehouseToHomeKm"
+    case roundTrip = "routeWarehouseHomeRoundTripKm"
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .homeToWarehouse: "Дом → склад, км"
+        case .warehouseToHome: "Склад → дом, км"
+        case .roundTrip: "Склад → дом → склад, км"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .homeToWarehouse: RouteEndpointKind.warehouse.systemImage
+        case .warehouseToHome: RouteEndpointKind.home.systemImage
+        case .roundTrip: "road.lanes"
+        }
+    }
+
+    func value(in profile: UserProfileData) -> String? {
+        switch self {
+        case .homeToWarehouse: profile.routeHomeToWarehouseKm
+        case .warehouseToHome: profile.routeWarehouseToHomeKm
+        case .roundTrip: profile.routeWarehouseHomeRoundTripKm
+        }
     }
 }
 

@@ -198,6 +198,9 @@ struct UserProfileData: Codable, Hashable {
     var routeWarehouseAddress: String?
     var routeHomeAddress: String?
     var routeWarehouseHomeRoundTripKm: String?
+    var routeHomeToWarehouseKm: String?
+    var routeWarehouseToHomeKm: String?
+    var routeEstimateNonWorkingMileage: Bool?
 
     init(
         firstName: String? = nil,
@@ -221,7 +224,10 @@ struct UserProfileData: Codable, Hashable {
         initialMileageKm: String? = nil,
         routeWarehouseAddress: String? = nil,
         routeHomeAddress: String? = nil,
-        routeWarehouseHomeRoundTripKm: String? = nil
+        routeWarehouseHomeRoundTripKm: String? = nil,
+        routeHomeToWarehouseKm: String? = nil,
+        routeWarehouseToHomeKm: String? = nil,
+        routeEstimateNonWorkingMileage: Bool? = nil
     ) {
         self.firstName = firstName
         self.lastName = lastName
@@ -245,6 +251,9 @@ struct UserProfileData: Codable, Hashable {
         self.routeWarehouseAddress = routeWarehouseAddress
         self.routeHomeAddress = routeHomeAddress
         self.routeWarehouseHomeRoundTripKm = routeWarehouseHomeRoundTripKm
+        self.routeHomeToWarehouseKm = routeHomeToWarehouseKm
+        self.routeWarehouseToHomeKm = routeWarehouseToHomeKm
+        self.routeEstimateNonWorkingMileage = routeEstimateNonWorkingMileage
     }
 
     static let empty = UserProfileData()
@@ -280,9 +289,7 @@ struct UserProfileData: Codable, Hashable {
             "vehicleColor": vehicleColor,
             "engineVolumeCm3": engineVolumeCm3,
             "enginePowerHp": enginePowerHp,
-            "initialMileageKm": initialMileageKm,
-            "routeWarehouseAddress": routeWarehouseAddress,
-            "routeHomeAddress": routeHomeAddress
+            "initialMileageKm": initialMileageKm
         ].mapValues { $0?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
     }
 
@@ -376,9 +383,8 @@ struct LumaWorkAuthAPI {
         return response.user
     }
 
-    func saveProfile(token: String, profile: UserProfileData, routeRoundTripKm: String? = nil) async throws -> AppUser {
-        var body = profile.requestBody
-        body["routeWarehouseHomeRoundTripKm"] = routeRoundTripKm
+    func saveProfile(token: String, profile: UserProfileData, routeSettingsChanges: [String: String] = [:]) async throws -> AppUser {
+        let body = profile.requestBody.merging(routeSettingsChanges) { _, changedValue in changedValue }
         let response: CurrentUserResponse = try await request(
             path: "/api/v2/profile",
             method: "PUT",
@@ -773,7 +779,7 @@ final class AppSessionStore {
         }
     }
 
-    func saveProfile(_ profile: UserProfileData, routeRoundTripKm: String? = nil) async {
+    func saveProfile(_ profile: UserProfileData, routeSettingsChanges: [String: String] = [:]) async {
         guard let session else {
             errorMessage = "Требуется авторизация."
             return
@@ -782,7 +788,7 @@ final class AppSessionStore {
         defer { isLoading = false }
         errorMessage = nil
         do {
-            let user = try await api.saveProfile(token: session.token, profile: profile, routeRoundTripKm: routeRoundTripKm)
+            let user = try await api.saveProfile(token: session.token, profile: profile, routeSettingsChanges: routeSettingsChanges)
             guard self.session?.token == session.token else { return }
             self.session = AppSession(token: session.token, user: user)
             try? LumaWorkSessionKeychain.saveSession(self.session!)

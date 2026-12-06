@@ -142,8 +142,10 @@ final class AssistantStore {
         conversationID = id
         messages = []
         errorMessage = nil
+        let expectedLoadGeneration = messageLoadGeneration + 1
         let opened = await loadMessages(conversationID: id)
         guard hasAccess else { clearProtectedState(); return false }
+        guard messageLoadGeneration == expectedLoadGeneration, conversationID == id else { return false }
         guard opened else {
             conversationID = previousConversationID
             messages = previousMessages

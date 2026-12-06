@@ -210,6 +210,8 @@ struct RouteDayRecord: Codable, Hashable {
     var fuelCostRub: Double? = nil
     var sent: Bool
     var hasManualEndpointSelection: Bool = false
+    var startEndpointKind: RouteEndpointKind? = nil
+    var finishEndpointKind: RouteEndpointKind? = nil
 
     init(
         date: String,
@@ -224,7 +226,9 @@ struct RouteDayRecord: Codable, Hashable {
         fuelDate: String? = nil,
         fuelLiters: Double? = nil,
         fuelCostRub: Double? = nil,
-        sent: Bool
+        sent: Bool,
+        startEndpointKind: RouteEndpointKind? = nil,
+        finishEndpointKind: RouteEndpointKind? = nil
     ) {
         self.date = date
         self.workType = workType
@@ -239,6 +243,8 @@ struct RouteDayRecord: Codable, Hashable {
         self.fuelLiters = fuelLiters
         self.fuelCostRub = fuelCostRub
         self.sent = sent
+        self.startEndpointKind = startEndpointKind
+        self.finishEndpointKind = finishEndpointKind
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -256,6 +262,8 @@ struct RouteDayRecord: Codable, Hashable {
         case fuelCostRub
         case sent
         case hasManualEndpointSelection
+        case startEndpointKind
+        case finishEndpointKind
     }
 
     init(from decoder: Decoder) throws {
@@ -274,6 +282,8 @@ struct RouteDayRecord: Codable, Hashable {
         fuelCostRub = try container.decodeIfPresent(Double.self, forKey: .fuelCostRub)
         sent = try container.decodeIfPresent(Bool.self, forKey: .sent) ?? false
         hasManualEndpointSelection = try container.decodeIfPresent(Bool.self, forKey: .hasManualEndpointSelection) ?? false
+        startEndpointKind = try container.decodeIfPresent(RouteEndpointKind.self, forKey: .startEndpointKind)
+        finishEndpointKind = try container.decodeIfPresent(RouteEndpointKind.self, forKey: .finishEndpointKind)
     }
 }
 

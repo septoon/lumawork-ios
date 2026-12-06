@@ -91,6 +91,8 @@
 	<string>$(DION_CHAT_URL)</string>
 	<key>LUMAWORK_API_URL</key>
 	<string>$(LUMAWORK_API_URL)</string>
+	<key>LUMAWORK_SPEED_TEST_URL</key>
+	<string>$(LUMAWORK_SPEED_TEST_URL)</string>
 	<key>WIKI_API_URL</key>
 	<string>$(WIKI_API_URL)</string>
 	<key>SIMPLEONE_API_URL</key>

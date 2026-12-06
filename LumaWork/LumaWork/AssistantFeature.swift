@@ -43,17 +43,17 @@ struct AssistantWorkspaceScreen: View {
                 WikiScreen(store: wikiStore)
             }
         }
+        .navigationTitle("Помощник")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                AssistantWorkspacePicker(selection: $selectedSection)
-                    .opacity(selectedSection == .wiki || !assistantStore.hasActiveConversation ? 1 : 0)
-                    .allowsHitTesting(selectedSection == .wiki || !assistantStore.hasActiveConversation)
-                    .accessibilityHidden(selectedSection == .assistant && assistantStore.hasActiveConversation)
+            if selectedSection == .wiki || !assistantStore.hasActiveConversation {
+                ToolbarItem(placement: .principal) {
+                    AssistantWorkspacePicker(selection: $selectedSection)
+                }
             }
 
-            ToolbarItem(placement: .topBarTrailing) {
-                if selectedSection == .wiki {
+            if selectedSection == .wiki {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         AppHaptics.trigger(.expandCollapse)
                         isWikiInfoPresented = true
@@ -71,38 +71,38 @@ struct AssistantWorkspaceScreen: View {
                             .padding(16)
                             .presentationCompactAdaptation(.popover)
                     }
-                } else {
-                    HStack(spacing: assistantStore.hasActiveConversation ? 18 : 0) {
+                }
+            } else {
+                if assistantStore.hasActiveConversation {
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             AppHaptics.trigger(.expandCollapse)
-                            Task { @MainActor in
-                                await Task.yield()
-                                assistantStore.startNewConversation()
-                            }
+                            assistantStore.startNewConversation()
                         } label: {
                             Label("Новый чат", systemImage: "square.and.pencil")
                                 .labelStyle(.iconOnly)
                         }
-                        .frame(width: assistantStore.hasActiveConversation ? 28 : 0)
-                        .opacity(assistantStore.hasActiveConversation ? 1 : 0)
-                        .clipped()
-                        .allowsHitTesting(assistantStore.hasActiveConversation)
-                        .accessibilityHidden(!assistantStore.hasActiveConversation)
-
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
                         Button {
                             AppHaptics.trigger(.expandCollapse)
                             keyboardDismissRequest += 1
-                            dismissKeyboard()
-                            Task { @MainActor in
-                                await Task.yield()
-                                isChatHistoryPresented = true
-                            }
+                            isChatHistoryPresented = true
                         } label: {
-                            Label("Предыдущие чаты", systemImage: "ellipsis")
-                                .labelStyle(.iconOnly)
+                            Label("Предыдущие чаты", systemImage: "bubble.left.and.bubble.right")
                         }
-                        .accessibilityLabel("Предыдущие чаты")
+                        Button {
+                            selectedSection = .wiki
+                        } label: {
+                            Label("Вики", systemImage: "book.closed")
+                        }
+                    } label: {
+                        Label("Действия помощника", systemImage: "ellipsis")
+                            .labelStyle(.iconOnly)
                     }
+                    .menuOrder(.fixed)
                 }
             }
         }
@@ -126,24 +126,12 @@ struct AssistantWorkspaceScreen: View {
             isChatHistoryPresented = true
 #endif
         }
-        .animation(.snappy(duration: 0.24), value: selectedSection)
-        .animation(.snappy(duration: 0.24), value: assistantStore.hasActiveConversation)
-    }
-
-    private func dismissKeyboard() {
-        UIApplication.shared.sendAction(
-            #selector(UIResponder.resignFirstResponder),
-            to: nil,
-            from: nil,
-            for: nil
-        )
     }
 
     private func performPendingChatHistoryAction() {
         guard let action = pendingChatHistoryAction else { return }
         pendingChatHistoryAction = nil
         Task { @MainActor in
-            await Task.yield()
             switch action {
             case .openConversation(let conversationID):
                 _ = await assistantStore.openConversation(conversationID)
@@ -155,6 +143,7 @@ struct AssistantWorkspaceScreen: View {
 }
 
 private struct AssistantChatHistorySheet: View {
+    @Environment(\.dismiss) private var dismiss
     @Bindable var store: AssistantStore
     let onOpenConversation: (UUID) -> Void
     let onStartNewConversation: () -> Void
@@ -193,6 +182,13 @@ private struct AssistantChatHistorySheet: View {
                                                 .padding(.vertical, 3)
                                                 .background(AppTheme.dangerTint.opacity(0.10), in: Capsule())
                                         }
+                                        if conversation.id == store.conversationID {
+                                            Spacer(minLength: 0)
+                                            Image(systemName: "checkmark")
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(AppTheme.primaryTint)
+                                                .accessibilityHidden(true)
+                                        }
                                     }
                                     if !conversation.preview.isEmpty {
                                         Text(conversation.preview)
@@ -202,8 +198,11 @@ private struct AssistantChatHistorySheet: View {
                                     }
                                 }
                                 .padding(.vertical, 4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(conversation.id == store.conversationID ? .isSelected : [])
                             .contextMenu {
                                 Button {
                                     renameTarget = conversation
@@ -232,6 +231,9 @@ private struct AssistantChatHistorySheet: View {
             .navigationTitle("Предыдущие чаты")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    ModalCloseButton { dismiss() }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         onStartNewConversation()
@@ -246,7 +248,6 @@ private struct AssistantChatHistorySheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         .alert(
             "Переименовать чат",
             isPresented: Binding(
@@ -325,6 +326,8 @@ private struct AssistantScreen: View {
     ]
 
     var body: some View {
+        // Lazy rows can outlive a chat switch. Keep their indices and messages in the same snapshot.
+        let messages = store.messages
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 AppScreen(
@@ -333,9 +336,9 @@ private struct AssistantScreen: View {
                     sizeChangeScrollAnchor: .bottom,
                     onBottomProximityChange: { isNearBottom = $0 }
                 ) {
-                    if store.messages.isEmpty, store.isLoadingMessages {
+                    if messages.isEmpty, store.isLoadingMessages {
                         AssistantMessageLoadingPlaceholder()
-                    } else if store.messages.isEmpty {
+                    } else if messages.isEmpty {
                         Spacer(minLength: max(geometry.size.height - 186, 180))
 
                         if !isComposerFocused {
@@ -369,10 +372,10 @@ private struct AssistantScreen: View {
                             .transition(.opacity)
                         }
                     } else {
-                        ForEach(Array(store.messages.enumerated()), id: \.element.id) { index, message in
+                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                             if AssistantMessageDateFormatter.startsNewDay(
                                 message: message,
-                                previous: index > 0 ? store.messages[index - 1] : nil
+                                previous: index > 0 ? messages[index - 1] : nil
                             ) {
                                 AssistantMessageDateDivider(createdAt: message.createdAt)
                             }
@@ -404,10 +407,11 @@ private struct AssistantScreen: View {
                         .frame(height: 1)
                         .id("assistant-bottom")
                 }
-                .animation(.snappy(duration: 0.28), value: store.messages.count)
+                .animation(.snappy(duration: 0.28), value: messages.count)
                 .animation(.easeInOut(duration: 0.2), value: store.activity)
                 .animation(.easeOut(duration: 0.16), value: isComposerFocused)
-                .onChange(of: store.messages.count) { _, _ in
+                .onChange(of: messages.last?.id) { _, lastID in
+                    guard lastID != nil else { return }
                     scrollToBottom(proxy, animated: true)
                 }
                 .onChange(of: store.messages.last?.content.count) { _, _ in
@@ -511,22 +515,15 @@ private struct AssistantScreen: View {
         .sheet(item: $selectableMessage) { message in
             AssistantSelectableMessageSheet(message: message)
         }
-        .onAppear {
-            Task { @MainActor in
-                await Task.yield()
-                if !store.isConversationFull {
-                    isComposerFocused = true
-                }
-            }
-        }
         .onDisappear {
             speechRecognizer.reset()
         }
         .onChange(of: store.conversationID) { _, _ in
-            guard !store.hasActiveConversation else { return }
+            dismissComposerKeyboard()
+            speechRecognizer.reset()
             draft = ""
             attachment = nil
-            isComposerFocused = true
+            isNearBottom = true
         }
         .onChange(of: keyboardDismissRequest) { _, _ in
             dismissComposerKeyboard()
@@ -542,10 +539,7 @@ private struct AssistantScreen: View {
                 style: .information,
                 actionTitle: "Новый чат"
             ) {
-                draft = ""
-                attachment = nil
                 store.startNewConversation()
-                isComposerFocused = true
             }
         }
         .task {
