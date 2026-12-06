@@ -220,7 +220,7 @@ nonisolated enum EngineerNetworkSpeedTest {
         }
         try Task.checkCancellation()
         guard let timing = delegate.timing,
-              phase != .upload || timing.uploadBytes == byteCount else { throw Failure.invalidResponse }
+              phase != .upload || timing.uploadBodyBytes == byteCount else { throw Failure.invalidResponse }
         let interface = EngineerNetworkLink.name(for: timing.localAddress, in: EngineerNetworkLink.readAll())
         let sample = Sample(
             start: phase == .download ? timing.responseStart : timing.requestStart,
@@ -274,7 +274,7 @@ nonisolated enum EngineerNetworkSpeedTest {
             let requestStart: Date
             let responseStart: Date
             let responseEnd: Date
-            let uploadBytes: Int64
+            let uploadBodyBytes: Int64
             let localAddress: String?
             let isCellular: Bool
         }
@@ -305,7 +305,8 @@ nonisolated enum EngineerNetworkSpeedTest {
             lock.withLock {
                 capturedTiming = Timing(
                     requestStart: requestStart, responseStart: responseStart, responseEnd: responseEnd,
-                    uploadBytes: transaction.countOfRequestBodyBytesSent,
+                    // The transferred-byte count includes HTTP/2 framing.
+                    uploadBodyBytes: transaction.countOfRequestBodyBytesBeforeEncoding,
                     localAddress: transaction.localAddress, isCellular: transaction.isCellular
                 )
             }
