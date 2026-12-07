@@ -379,13 +379,13 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = LumaWork/LumaWork.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(LUMAWORK_DEBUG_APP_ENTITLEMENTS)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 142;
 				DEVELOPMENT_TEAM = Q6259XSQ4M;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = ../Info.plist;
+				INFOPLIST_FILE = "$(LUMAWORK_DEBUG_APP_INFOPLIST)";
 				INFOPLIST_KEY_CFBundleDisplayName = "Инженер";
 				INFOPLIST_KEY_CFBundleExecutable = "$(EXECUTABLE_NAME)";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -397,6 +397,8 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				LUMAWORK_DEBUG_APP_ENTITLEMENTS = LumaWork/LumaWork.entitlements;
+				LUMAWORK_DEBUG_APP_INFOPLIST = ../Info.plist;
 				MARKETING_VERSION = 3.0.34;
 				PRODUCT_BUNDLE_IDENTIFIER = septon.LumaWork;
 				PRODUCT_NAME = "$(TARGET_NAME)";

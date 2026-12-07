@@ -1,9 +1,10 @@
+import CoreTelephony
 import Darwin
 import Foundation
 import Network
 
 nonisolated enum EngineerNetworkKind: String, CaseIterable, Identifiable, Sendable {
-    case wifi, cellular, ethernet
+    case cellular, wifi, ethernet
 
     var id: Self { self }
 
@@ -17,19 +18,14 @@ nonisolated enum EngineerNetworkKind: String, CaseIterable, Identifiable, Sendab
 
     var title: String {
         switch self {
-        case .wifi: "Wi-Fi"
+        case .wifi: "Wi‑Fi"
         case .cellular: "Мобильная сеть"
         case .ethernet: "Ethernet"
         }
     }
 
-    var icon: String {
-        switch self {
-        case .wifi: "wifi"
-        case .cellular: "cellularbars"
-        case .ethernet: "network"
-        }
-    }
+    var tileTitle: String { self == .cellular ? "Мобильная" : title }
+
 }
 
 nonisolated struct EngineerNetworkAddress: Hashable, Sendable {
@@ -39,7 +35,14 @@ nonisolated struct EngineerNetworkAddress: Hashable, Sendable {
     let mask: String?
 
     var title: String { family == AF_INET ? "IPv4" : "IPv6" }
-    var cidr: String { prefix.map { "\(address)/\($0)" } ?? address }
+    var cidr: String {
+        let host = Self.withoutScope(address)
+        return prefix.map { "\(host)/\($0)" } ?? host
+    }
+
+    static func withoutScope(_ address: String) -> String {
+        String(address.prefix(while: { $0 != "%" }))
+    }
 }
 
 nonisolated struct EngineerNetworkLink: Equatable, Sendable {
@@ -76,7 +79,10 @@ nonisolated struct EngineerNetworkLink: Equatable, Sendable {
         let scope = components.dropFirst().first
         let names = links.values.filter { link in
             (scope == nil || scope == link.name[...]) && link.addresses.contains {
-                $0.address.split(separator: "%", maxSplits: 1).first == host
+                let local = EngineerNetworkAddress.withoutScope($0.address)
+                if local == host { return true }
+                guard $0.family == AF_INET6, let candidate = IPv6Address(String(host)) else { return false }
+                return IPv6Address(local) == candidate
             }
         }.map(\.name)
         return names.count == 1 ? names.first : nil
@@ -156,10 +162,34 @@ final class EngineerNetworkDiagnostics {
         var ipv6: String?
     }
 
+    struct Connection: Equatable {
+        let id: UUID
+        let detectedAt: TimeInterval
+        let links: [EngineerNetworkLink]
+        let gateways: [String]
+
+        static func update(
+            _ previous: Self?, links: [EngineerNetworkLink], gateways: [String],
+            connected: Bool, replaced: Bool, at now: TimeInterval
+        ) -> Self? {
+            guard connected else { return nil }
+            if let previous, !replaced, previous.links == links, previous.gateways == gateways {
+                return previous
+            }
+            return Self(id: UUID(), detectedAt: now, links: links, gateways: gateways)
+        }
+    }
+
     private(set) var route = Route()
     private(set) var defaultPath: NWPath?
     private(set) var paths: [EngineerNetworkKind: NWPath] = [:]
     private(set) var links: [String: EngineerNetworkLink] = [:]
+    private(set) var connections: [EngineerNetworkKind: Connection] = [:]
+    private(set) var cellularTechnology: String?
+    #if os(iOS) && !targetEnvironment(simulator)
+    @ObservationIgnored private lazy var telephony = CTTelephonyNetworkInfo()
+    @ObservationIgnored private var dataService: String?
+    #endif
 
     private var interfaces: [NWInterface] {
         (defaultPath?.availableInterfaces ?? []) + paths.values.flatMap(\.availableInterfaces)
@@ -169,10 +199,9 @@ final class EngineerNetworkDiagnostics {
         Set(interfaces.filter { $0.type == kind.type }.map(\.name)).sorted()
     }
 
-    func displayName(for name: String) -> String {
-        guard let type = interfaces.first(where: { $0.name == name })?.type,
-              let kind = EngineerNetworkKind.allCases.first(where: { $0.type == type }) else { return name }
-        return "\(kind.title) (\(name))"
+    func kind(forInterface name: String) -> EngineerNetworkKind? {
+        guard let type = interfaces.first(where: { $0.name == name })?.type else { return nil }
+        return EngineerNetworkKind.allCases.first { $0.type == type }
     }
 
     func scopedPath(for kind: EngineerNetworkKind) -> NWPath? {
@@ -182,12 +211,30 @@ final class EngineerNetworkDiagnostics {
     }
 
     func gateways(for kind: EngineerNetworkKind) -> [String] {
-        guard let path = scopedPath(for: kind), let interface = path.availableInterfaces.first else { return [] }
-        return path.gateways.compactMap { endpoint in
-            guard endpoint.interface == nil || endpoint.interface == interface,
-                  case .hostPort(let host, _) = endpoint else { return nil }
-            return String(describing: host)
+        let names = Set(interfaceNames(for: kind))
+        var addresses = Set<String>()
+        for path in [paths[kind], defaultPath].compactMap({ $0 }) where path.status == .satisfied {
+            for endpoint in path.gateways {
+                let interface = endpoint.interface ?? (path.availableInterfaces.count == 1
+                    ? path.availableInterfaces.first : nil)
+                guard let interface, interface.type == kind.type, names.contains(interface.name),
+                      case .hostPort(let host, _) = endpoint else { continue }
+                switch host {
+                case .ipv4, .ipv6:
+                    addresses.insert(EngineerNetworkAddress.withoutScope(String(describing: host)))
+                default: break
+                }
+            }
         }
+        return addresses.sorted()
+    }
+
+    func confirmedRoute(for kind: EngineerNetworkKind) -> String? {
+        let names = Set([route.ipv4, route.ipv6].compactMap { $0 })
+        guard defaultPath?.status == .satisfied, defaultPath?.usesInterfaceType(kind.type) == true,
+              names.count == 1, let name = names.first,
+              kind == self.kind(forInterface: name), links[name]?.isRunning == true else { return nil }
+        return name
     }
 
     func monitor() async {
@@ -227,5 +274,48 @@ final class EngineerNetworkDiagnostics {
             ipv6: EngineerNetworkLink.route(to: "2001:db8::1", in: current)
         )
         if updated != route { route = updated }
+        refreshConnections()
     }
+
+    private func refreshConnections() {
+        var cellularChanged = false
+        #if os(iOS) && !targetEnvironment(simulator)
+        let activeService = telephony.dataServiceIdentifier
+        cellularChanged = dataService != activeService
+        dataService = activeService
+        let radio = activeService.flatMap { telephony.serviceCurrentRadioAccessTechnology?[$0] }
+        let label = Self.radioLabel(radio)
+        if label != cellularTechnology { cellularTechnology = label }
+        #endif
+
+        var observed = connections
+        for kind in EngineerNetworkKind.allCases {
+            let activeLinks = interfaceNames(for: kind).compactMap { name -> EngineerNetworkLink? in
+                guard var link = links[name], link.isRunning else { return nil }
+                link.addresses.sort { $0.cidr < $1.cidr }
+                return link
+            }
+            let hasPath = paths[kind]?.status == .satisfied && paths[kind]?.usesInterfaceType(kind.type) == true
+            let connected = !activeLinks.isEmpty && (hasPath || activeLinks.contains { !$0.addresses.isEmpty })
+            observed[kind] = Connection.update(
+                observed[kind], links: activeLinks, gateways: gateways(for: kind), connected: connected,
+                replaced: kind == .cellular && cellularChanged, at: ProcessInfo.processInfo.systemUptime
+            )
+        }
+        if observed != connections { connections = observed }
+    }
+
+    #if os(iOS) && !targetEnvironment(simulator)
+    private static func radioLabel(_ technology: String?) -> String? {
+        switch technology {
+        case CTRadioAccessTechnologyNR, CTRadioAccessTechnologyNRNSA: "5G"
+        case CTRadioAccessTechnologyLTE: "LTE"
+        case CTRadioAccessTechnologyWCDMA, CTRadioAccessTechnologyHSDPA, CTRadioAccessTechnologyHSUPA,
+             CTRadioAccessTechnologyCDMAEVDORev0, CTRadioAccessTechnologyCDMAEVDORevA,
+             CTRadioAccessTechnologyCDMAEVDORevB, CTRadioAccessTechnologyeHRPD: "3G"
+        case CTRadioAccessTechnologyGPRS, CTRadioAccessTechnologyEdge, CTRadioAccessTechnologyCDMA1x: "2G"
+        default: nil
+        }
+    }
+    #endif
 }
