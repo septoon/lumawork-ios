@@ -1,4 +1,5 @@
 import Foundation
+import SafariServices
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -7,7 +8,8 @@ struct FuelScreen: View {
     let userEmail: String
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selectedYear: String?
+    @State private var selectedYear = Self.currentYear
+    @State private var isFuelMapPresented = false
     @State private var draft = FuelDraft()
     @State private var editingRecord: FuelRecord?
     @State private var editorMode: FuelEditorMode?
@@ -62,14 +64,28 @@ struct FuelScreen: View {
             }
 
         }
-        .navigationTitle("Топливо")
         .navigationBarTitleDisplayMode(.inline)
         .appLoadingOverlay(
             isPresented: store.isLoading && store.records.isEmpty,
             title: "Загружаем топливо"
         )
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("Год", selection: $selectedYear) {
+                    ForEach(availableYears, id: \.self) { year in
+                        Text(year).tag(year)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .accessibilityLabel("Год")
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button("Карта АЗС", systemImage: "map") {
+                    AppHaptics.trigger()
+                    isFuelMapPresented = true
+                }
+
                 Menu {
                     Button {
                         openAdjustmentEditor(kind: .compensationPayment)
@@ -96,9 +112,6 @@ struct FuelScreen: View {
                 }
                 .accessibilityLabel("Другие действия с топливом")
 
-                Button("Добавить заправку", systemImage: "plus") {
-                    openFuelEditor()
-                }
             }
         }
         .task {
@@ -113,6 +126,7 @@ struct FuelScreen: View {
             await store.load()
             await store.receiptStore.load()
         }
+        .background(FuelMapSafariPresenter(isPresented: $isFuelMapPresented).frame(width: 0, height: 0))
         .sheet(item: $receiptMonth) { month in
             FuelReceiptSheet(store: store.receiptStore, month: month.id)
         }
@@ -304,15 +318,13 @@ struct FuelScreen: View {
                         .font(.system(size: 34, weight: .bold, design: .rounded))
                         .foregroundStyle(adjustedDiffTint(for: projection.summary.totals.adjustedFuelDiff))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                        .minimumScaleFactor(0.5)
 
                     Text(projection.summary.explanation)
                         .font(.subheadline)
                         .foregroundStyle(FuelUI.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-
-                yearSection
             }
         }
     }
@@ -337,7 +349,20 @@ struct FuelScreen: View {
     }
 
     private var receiptOnlyMonths: [String] {
+        allReceiptOnlyMonths.filter { $0.hasPrefix("\(selectedYear)-") }
+    }
+
+    private var allReceiptOnlyMonths: [String] {
         FuelReceipt.monthsWithoutRecords(store.receiptStore.receipts, records: store.records)
+    }
+
+    private static var currentYear: String {
+        String(Calendar(identifier: .gregorian).component(.year, from: Date()))
+    }
+
+    private var availableYears: [String] {
+        Set(projection.years + allReceiptOnlyMonths.map { String($0.prefix(4)) } + [Self.currentYear, selectedYear])
+            .sorted(by: >)
     }
 
     private var receiptOnlyMonthsSection: some View {
@@ -353,39 +378,6 @@ struct FuelScreen: View {
                         .foregroundStyle(FuelUI.text)
                     FuelReceiptMonthButton(store: store.receiptStore, month: month) {
                         receiptMonth = FuelReceiptMonth(id: month)
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var yearSection: some View {
-        if !projection.years.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(projection.years, id: \.self) { year in
-                        Button {
-                            AppHaptics.trigger()
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                selectedYear = year
-                            }
-                        } label: {
-                            Text(year)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(selectedYear == year ? .white : FuelUI.mutedStrong)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(selectedYear == year ? FuelUI.accent : FuelUI.chipBackground)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(selectedYear == year ? FuelUI.accentBorder : FuelUI.border, lineWidth: 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -771,15 +763,6 @@ struct FuelScreen: View {
     private func updateProjection(for records: [FuelRecord]) {
         projection = FuelProjection.current(records: records)
 
-        guard let selectedYear else {
-            self.selectedYear = projection.years.first
-            return
-        }
-
-        if !projection.years.contains(selectedYear) {
-            self.selectedYear = projection.years.first
-        }
-
         if let expandedMonthKey, !projection.summary.monthly.contains(where: { $0.key == expandedMonthKey }) {
             self.expandedMonthKey = nil
         }
@@ -924,6 +907,43 @@ struct FuelScreen: View {
             "\(AppFormatting.number($0, maximumFractionDigits: 2)) л"
         } ?? "—"
         return "\(amountText) · \(litersText)"
+    }
+}
+
+private struct FuelMapSafariPresenter: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isPresented: $isPresented)
+    }
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        UIViewController()
+    }
+
+    func updateUIViewController(_ controller: UIViewController, context: Context) {
+        context.coordinator.isPresented = $isPresented
+        guard isPresented, controller.viewIfLoaded?.window != nil,
+              controller.presentedViewController == nil,
+              let url = URL(string: "https://toplivo.rk.gov.ru/") else { return }
+        let safari = SFSafariViewController(url: url)
+        safari.dismissButtonStyle = .close
+        safari.modalPresentationStyle = .fullScreen
+        safari.delegate = context.coordinator
+        controller.present(safari, animated: true)
+    }
+
+    final class Coordinator: NSObject, SFSafariViewControllerDelegate {
+        var isPresented: Binding<Bool>
+
+        init(isPresented: Binding<Bool>) {
+            self.isPresented = isPresented
+        }
+
+        func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+            isPresented.wrappedValue = false
+            controller.dismiss(animated: true)
+        }
     }
 }
 
