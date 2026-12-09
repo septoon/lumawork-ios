@@ -149,6 +149,26 @@ struct HTTPClient {
         allowEmpty: Bool = true,
         timeoutInterval: TimeInterval = 20
     ) async throws -> HTTPResponse {
+        let (data, response) = try await rawRequest(
+            url, method: method, body: body, authToken: authToken, timeoutInterval: timeoutInterval
+        )
+        guard (200 ..< 300).contains(response.statusCode) else {
+            throw AppServiceError.http(status: response.statusCode, fallback: "Ошибка сервера")
+        }
+        let json = data.isEmpty ? nil : try JSONSerialization.jsonObject(with: data)
+        return HTTPResponse(statusCode: response.statusCode, json: json)
+    }
+
+    func rawRequest(
+        _ url: URL,
+        method: String = "GET",
+        body: Any? = nil,
+        authToken: String? = nil,
+        headers: [String: String] = [:],
+        timeoutInterval: TimeInterval = 20,
+        delegate: (any URLSessionTaskDelegate)? = nil,
+        reportsUploadProgress: Bool = false
+    ) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -162,6 +182,9 @@ struct HTTPClient {
         if let authToken, !authToken.isEmpty {
             request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
         }
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
 
         if let body {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -173,7 +196,12 @@ struct HTTPClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await Self.session.data(for: request)
+            if reportsUploadProgress, let payload = request.httpBody {
+                request.httpBody = nil
+                (data, response) = try await Self.session.upload(for: request, from: payload, delegate: delegate)
+            } else {
+                (data, response) = try await Self.session.data(for: request, delegate: delegate)
+            }
         } catch {
             NetworkDiagnostics.logError(url: url, method: method, error: error)
             throw error
@@ -190,15 +218,6 @@ struct HTTPClient {
             URLCache.shared.removeCachedResponse(for: request)
         }
 
-        guard (200 ..< 300).contains(httpResponse.statusCode) || httpResponse.statusCode == 204 else {
-            throw AppServiceError.http(status: httpResponse.statusCode, fallback: "Ошибка сервера")
-        }
-
-        if data.isEmpty {
-            return HTTPResponse(statusCode: httpResponse.statusCode, json: nil)
-        }
-
-        let json = try JSONSerialization.jsonObject(with: data)
-        return HTTPResponse(statusCode: httpResponse.statusCode, json: json)
+        return (data, httpResponse)
     }
 }

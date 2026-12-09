@@ -498,8 +498,9 @@ struct AdminUsersScreen: View {
 
     private let currentUser: AppUser?
     private let token: String?
+    private let newsAPI: NewsAPI
 
-    init(sessionStore: AppSessionStore, store: AdminUsersStore? = nil) {
+    init(sessionStore: AppSessionStore, store: AdminUsersStore? = nil, newsAPI: NewsAPI? = nil) {
         let user = sessionStore.session?.user
         let token = sessionStore.authToken
         _store = State(initialValue: store ?? AdminUsersStore(
@@ -509,6 +510,7 @@ struct AdminUsersScreen: View {
         _overviewStore = State(initialValue: AdminOverviewStore(token: token))
         currentUser = user
         self.token = token
+        self.newsAPI = newsAPI ?? NewsAPI(token: token)
     }
 
     private var permissions: Set<AdminPermission> {
@@ -526,6 +528,7 @@ struct AdminUsersScreen: View {
             || can(.viewSite)
             || can(.viewEngineerFiles)
             || can(.viewEvotorDrivers)
+            || can(.viewNews)
     }
 
     private var filteredUsers: [AdminUserRecord] {
@@ -600,6 +603,19 @@ struct AdminUsersScreen: View {
                             subtitle: "База данных, файлы и место пользователей",
                             systemImage: "externaldrive.fill",
                             tint: AppTheme.primaryTint
+                        )
+                    }
+                }
+            }
+
+            if can(.viewNews) {
+                Section {
+                    NavigationLink {
+                        AdminNewsScreen(api: newsAPI, canEdit: can(.editNews), canPublish: can(.publishNews))
+                    } label: {
+                        AdminNavigationRow(
+                            title: "Новости", subtitle: "Черновики и публикации",
+                            systemImage: "newspaper", tint: AppTheme.primaryTint
                         )
                     }
                 }
@@ -881,6 +897,8 @@ struct AdminUsersScreen: View {
 
     private var gsmTemplateContent: some View {
         AppScreen {
+            AdminGsmWinterCoefficientCard(token: token, canEdit: can(.replaceGsmTemplate))
+
             AdminGsmProjectsCard(
                 token: token,
                 canEdit: can(.replaceGsmTemplate)

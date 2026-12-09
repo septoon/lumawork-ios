@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var importGsmOnOpen = false
     @State private var stores: AppDataStores
     private let sessionStore: AppSessionStore
+    private let config: AppConfig
     private let navigationRouter: AppNavigationRouter
 
     init(
@@ -23,6 +24,7 @@ struct ContentView: View {
         navigationRouter: AppNavigationRouter? = nil
     ) {
         self.sessionStore = sessionStore
+        self.config = config
         self.navigationRouter = navigationRouter ?? .shared
         _selectedSection = State(initialValue: initialSection)
         _previousSection = State(initialValue: initialSection)
@@ -268,8 +270,9 @@ struct ContentView: View {
             } else {
                 SimpleOneAuthorizationRequiredScreen(title: "FTP")
             }
-        case .network:
-            EngineerNetworkScreen(authToken: sessionStore.authToken)
+        case .news:
+            NewsFeedScreen(api: NewsAPI(config: config, token: sessionStore.authToken))
+                .id(sessionStore.session?.user.id)
         case .salary:
             SalaryScreen(
                 store: stores.salaryStore,
@@ -316,7 +319,8 @@ struct ContentView: View {
             if isAdminUnlocked {
                 AdminUsersScreen(
                     sessionStore: sessionStore,
-                    store: stores.adminUsersStore
+                    store: stores.adminUsersStore,
+                    newsAPI: NewsAPI(config: config, token: sessionStore.authToken)
                 )
             } else {
                 AdminAccessLockView(

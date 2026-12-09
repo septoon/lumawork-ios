@@ -11,7 +11,7 @@ enum AppNavigationSection: String, CaseIterable, Identifiable {
     case fuel
     case wiki
     case ftp
-    case network
+    case news
     case salary
     case requests
     case coordination
@@ -43,8 +43,8 @@ enum AppNavigationSection: String, CaseIterable, Identifiable {
             "Помощник"
         case .ftp:
             "FTP"
-        case .network:
-            "Сеть"
+        case .news:
+            "Лента новостей"
         case .salary:
             "Зарплата"
         case .requests:
@@ -76,8 +76,8 @@ enum AppNavigationSection: String, CaseIterable, Identifiable {
             "Помощник и база знаний"
         case .ftp:
             "Файлы Сервионики"
-        case .network:
-            "Подключения и скорость интернета"
+        case .news:
+            "Публикации для инженеров"
         case .salary:
             "Выплаты и документы"
         case .requests:
@@ -109,8 +109,8 @@ enum AppNavigationSection: String, CaseIterable, Identifiable {
             "bubble.left.and.text.bubble.right.fill"
         case .ftp:
             "externaldrive.connected.to.line.below.fill"
-        case .network:
-            "network"
+        case .news:
+            "newspaper"
         case .salary:
             "rublesign.circle.fill"
         case .requests:

@@ -999,6 +999,8 @@ struct GsmProfileSettingsScreen: View {
                 fuelTypesSelector
                 reportStartMonthSelector
                 numberField("Норма топлива", value: $store.profile.fuelNorm)
+                GsmWinterCoefficientCard(sessionStore: sessionStore)
+                    .id(sessionStore.authToken)
                 field("Стартовый одометр", text: Binding(
                     get: { String(store.profile.defaultStartOdometer) },
                     set: { store.profile.defaultStartOdometer = Int($0.filter(\.isNumber)) ?? 0 }

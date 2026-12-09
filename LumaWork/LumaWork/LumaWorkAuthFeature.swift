@@ -41,6 +41,9 @@ enum AdminPermission: String, CaseIterable, Codable, Hashable, Identifiable {
     case manageEngineerFiles = "engineerFiles.manage"
     case viewEvotorDrivers = "evotorDrivers.view"
     case manageEvotorDrivers = "evotorDrivers.manage"
+    case viewNews = "news.view"
+    case editNews = "news.edit"
+    case publishNews = "news.publish"
 
     var id: String { rawValue }
 
@@ -74,6 +77,9 @@ enum AdminPermission: String, CaseIterable, Codable, Hashable, Identifiable {
         case .manageEngineerFiles: "Управление файлами Инженера"
         case .viewEvotorDrivers: "Просмотр драйверов Эвотор"
         case .manageEvotorDrivers: "Изменение ссылок драйверов Эвотор"
+        case .viewNews: "Просмотр новостей"
+        case .editNews: "Редактирование черновиков"
+        case .publishNews: "Публикация новостей"
         }
     }
 
@@ -107,6 +113,9 @@ enum AdminPermission: String, CaseIterable, Codable, Hashable, Identifiable {
         case .manageEngineerFiles: "Загрузка, замена, переименование, удаление и редактор source.json"
         case .viewEvotorDrivers: "Просмотр общих ссылок Aisino и PAX"
         case .manageEvotorDrivers: "Добавление и редактирование общих ссылок драйверов"
+        case .viewNews: "Черновики и опубликованные записи"
+        case .editNews: "Создание черновиков, правка текста и обложки"
+        case .publishNews: "Подтверждение и снятие с публикации"
         }
     }
 
@@ -121,6 +130,7 @@ enum AdminPermission: String, CaseIterable, Codable, Hashable, Identifiable {
         case .viewSite, .manageSite: .site
         case .viewEngineerFiles, .manageEngineerFiles: .engineerFiles
         case .viewEvotorDrivers, .manageEvotorDrivers: .evotorDrivers
+        case .viewNews, .editNews, .publishNews: .news
         }
     }
 }
@@ -135,6 +145,7 @@ enum AdminPermissionGroup: String, CaseIterable, Identifiable {
     case site
     case engineerFiles
     case evotorDrivers
+    case news
 
     var id: String { rawValue }
     var title: String {
@@ -148,6 +159,7 @@ enum AdminPermissionGroup: String, CaseIterable, Identifiable {
         case .site: "Сайт"
         case .engineerFiles: "Файлы Инженера"
         case .evotorDrivers: "Драйвер Эвотор"
+        case .news: "Новости"
         }
     }
 }
@@ -167,7 +179,9 @@ extension AppUser {
     }
 
     func can(_ permission: AdminPermission) -> Bool {
-        adminPermissionSet.contains(permission)
+        let permissions = adminPermissionSet
+        if permission == .viewNews, permissions.contains(.editNews) || permissions.contains(.publishNews) { return true }
+        return permissions.contains(permission)
     }
 
     var canAccessAdminPanel: Bool {
