@@ -1,6 +1,6 @@
 import Foundation
 
-struct NewsCover: Decodable, Hashable {
+struct NewsCover: Codable, Hashable {
     let id: String
     let url: String
     let width: Int
@@ -8,7 +8,7 @@ struct NewsCover: Decodable, Hashable {
     let mimeType: String
 }
 
-struct NewsSummary: Decodable, Identifiable, Hashable {
+struct NewsSummary: Codable, Identifiable, Hashable {
     let id: String
     let title: String?
     let cover: NewsCover?
@@ -16,7 +16,7 @@ struct NewsSummary: Decodable, Identifiable, Hashable {
     let publishedAt: Date
 }
 
-struct NewsArticle: Decodable {
+struct NewsArticle: Codable, Equatable {
     let id: String
     let title: String?
     let cover: NewsCover?
@@ -61,6 +61,7 @@ struct AdminNewsArticle: Decodable {
 struct NewsPage<Item: Decodable & Identifiable>: Decodable {
     let items: [Item]
     let nextCursor: String?
+    var searchQuery: String? = nil
 }
 
 private struct NewsDetail<Item: Decodable>: Decodable {
@@ -104,6 +105,18 @@ struct NewsPublication {
     let key = UUID()
 }
 
+enum NewsSearchError: LocalizedError {
+    case unavailable
+    case queryTooLong
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: "Сервер пока не поддерживает поиск по новостям."
+        case .queryTooLong: "Сократите запрос до 160 символов."
+        }
+    }
+}
+
 struct NewsAPI {
     typealias Transport = (
         URL, String, [String: Any]?, String, [String: String], (any URLSessionTaskDelegate)?
@@ -112,22 +125,67 @@ struct NewsAPI {
     private let origin: URL
     private let token: String?
     private let transport: Transport?
+    let cache: NewsReaderCache?
     private static let readerPath = "/api/v2/news"
     private static let adminPath = "/api/v2/admin/news"
 
-    init(config: AppConfig = AppConfig(), token: String?, transport: Transport? = nil) {
+    init(config: AppConfig = AppConfig(), token: String?, cache: NewsReaderCache? = nil, transport: Transport? = nil) {
         origin = AppConfig.configuredURL(config.lumaWorkAPIOrigin)
         self.token = token
         self.transport = transport
+        self.cache = cache
     }
 
     func feed(cursor: String?) async throws -> NewsPage<NewsSummary> {
-        try await request(Self.readerPath, query: pageQuery(cursor: cursor))
+        try await readerRequest {
+            let page: NewsPage<NewsSummary> = try await request(Self.readerPath, query: pageQuery(cursor: cursor))
+            return page
+        } save: { cache?.store($0, marksFeed: cursor == nil, since: $1) }
     }
 
-    func article(_ id: String) async throws -> NewsArticle {
-        let response: NewsDetail<NewsArticle> = try await request("\(Self.readerPath)/\(try pathID(id))")
-        return response.item
+    func search(_ query: String, cursor: String?) async throws -> NewsPage<NewsSummary> {
+        guard query.unicodeScalars.count <= 160 else { throw NewsSearchError.queryTooLong }
+        return try await readerRequest {
+            do {
+                let page: NewsPage<NewsSummary> = try await request(
+                    Self.readerPath, query: pageQuery(cursor: cursor) + [URLQueryItem(name: "q", value: query)]
+                )
+                guard page.searchQuery == query else { throw NewsSearchError.unavailable }
+                return page
+            } catch let error as NewsAPIError where error.status == 400 && error.code == "VALIDATION_ERROR" {
+                throw NewsSearchError.unavailable
+            }
+        } save: { cache?.store($0, marksFeed: false, since: $1) }
+    }
+
+    func article(_ id: String, cacheBody: Bool = true) async throws -> NewsArticle {
+        try await readerRequest(articleID: id) {
+            let response: NewsDetail<NewsArticle> = try await request("\(Self.readerPath)/\(try pathID(id))")
+            guard response.item.id == id else { throw URLError(.cannotDecodeContentData) }
+            return response.item
+        } save: { item, _ in cache?.store(item, cacheBody: cacheBody) }
+    }
+
+    private func readerRequest<T>(
+        articleID: String? = nil, load: () async throws -> T, save: (T, NewsReaderCache.Checkpoint?) -> Void
+    ) async throws -> T {
+        let checkpoint = cache?.checkpoint
+        if let checkpoint { try cache?.validate(checkpoint) }
+        do {
+            let value = try await load()
+            if let checkpoint { try cache?.validate(checkpoint, articleID: articleID) }
+            save(value, checkpoint)
+            return value
+        } catch let error as NewsAPIError {
+            if let checkpoint { try cache?.validate(checkpoint) }
+            if error.status == 401 || error.code == "USER_BLOCKED" || (error.status == 403 && articleID == nil) {
+                cache?.revoke()
+            } else if let articleID, error.status == 403 || (error.isMissing && error.code == "NEWS_NOT_FOUND") {
+                if let checkpoint { try cache?.validate(checkpoint, articleID: articleID) }
+                cache?.remove(articleID)
+            }
+            throw error
+        }
     }
 
     func adminList(status: NewsStatus?, cursor: String?) async throws -> NewsPage<AdminNewsSummary> {
@@ -175,14 +233,20 @@ struct NewsAPI {
     }
 
     func unpublish(_ item: AdminNewsArticle) async throws -> AdminNewsArticle {
-        try await adminMutation("\(try pathID(item.id))/unpublish", method: "POST", revision: item.revision)
+        let updated = try await adminMutation("\(try pathID(item.id))/unpublish", method: "POST", revision: item.revision)
+        if updated.status == .draft { cache?.remove(item.id) }
+        return updated
     }
 
     func cover(_ cover: NewsCover, for id: String, admin: Bool) async throws -> Data {
         let root = admin ? Self.adminPath : Self.readerPath
         let expected = "\(root)/\(try pathID(id).lowercased())/cover/\(try pathID(cover.id).lowercased())"
         guard cover.url == expected else { throw URLError(.badURL) }
-        return try await raw(cover.url, headers: ["Accept": "image/webp"])
+        if admin { return try await raw(cover.url, headers: ["Accept": "image/webp"]) }
+        if let data = cache?.image(for: cover, articleID: id) { return data }
+        return try await readerRequest(articleID: id) {
+            try await raw(cover.url, headers: ["Accept": "image/webp"])
+        } save: { data, _ in cache?.storeImage(data, for: cover, articleID: id) }
     }
 
     private func adminMutation(

@@ -278,8 +278,10 @@ struct ContentView: View {
                 SimpleOneAuthorizationRequiredScreen(title: "FTP")
             }
         case .news:
-            NewsFeedScreen(api: NewsAPI(config: config, token: sessionStore.authToken))
-                .id(sessionStore.session?.user.id)
+            if let cache = sessionStore.newsCache() {
+                NewsFeedScreen(api: NewsAPI(config: config, token: sessionStore.authToken, cache: cache), cache: cache)
+                    .id(sessionStore.session?.user.id)
+            }
         case .salary:
             SalaryScreen(
                 store: stores.salaryStore,
@@ -327,7 +329,7 @@ struct ContentView: View {
                 AdminUsersScreen(
                     sessionStore: sessionStore,
                     store: stores.adminUsersStore,
-                    newsAPI: NewsAPI(config: config, token: sessionStore.authToken)
+                    newsAPI: NewsAPI(config: config, token: sessionStore.authToken, cache: sessionStore.newsCache())
                 )
             } else {
                 AdminAccessLockView(

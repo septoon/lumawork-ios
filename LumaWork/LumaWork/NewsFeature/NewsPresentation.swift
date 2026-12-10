@@ -19,36 +19,23 @@ enum NewsDateLabels {
 }
 
 enum NewsText {
-    // Match link syntax separately from markup so raw HTML remains literal.
-    private static let tokens = try! NSRegularExpression(
-        pattern: #"<[!/?A-Za-z][^>\r\n]*>|\[((?:\\.|[^\[\]\\\r\n]|\[[^\[\]\r\n]*\])+)\]\((<?(?:\\.|[^()\s\\<>]|\([^()\s]*\))+>?)\)|(?<![\p{L}\p{N}_@])https?://[^\s<>"\u0000-\u001F]+"#,
-        options: [.caseInsensitive]
+    private static let unorderedListMarker = try! NSRegularExpression(
+        pattern: #"(?m)^([ \t]*)[-+*](?=[ \t])"#
     )
 
     static func display(_ source: String, links: Bool = true) -> AttributedString {
-        var result = AttributedString()
-        var end = source.startIndex
-        for match in tokens.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
-            guard let range = Range(match.range, in: source) else { continue }
-            result += AttributedString(String(source[end..<range.lowerBound]))
-            let token = String(source[range])
-            if let labelRange = Range(match.range(at: 1), in: source),
-               let addressRange = Range(match.range(at: 2), in: source) {
-                var address = String(source[addressRange])
-                if address.hasPrefix("<"), address.hasSuffix(">") {
-                    address = String(address.dropFirst().dropLast())
-                }
-                result += span(String(source[labelRange]), address: links ? address : nil)
-            } else if token.hasPrefix("<") {
-                result += AttributedString(token)
-            } else {
-                let address = bareAddress(token)
-                result += span(address, address: links ? address : nil)
-                result += AttributedString(String(token.dropFirst(address.count)))
-            }
-            end = range.upperBound
+        let text = unorderedListMarker.stringByReplacingMatches(
+            in: source, range: NSRange(source.startIndex..., in: source), withTemplate: "$1•"
+        )
+        // Inline parsing keeps the original line breaks and list structure.
+        var result = (try? AttributedString(
+            markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        )) ?? AttributedString(text)
+        let disabledLinks = result.runs.compactMap { run -> Range<AttributedString.Index>? in
+            guard let address = run.link, !links || url(address.absoluteString) == nil else { return nil }
+            return run.range
         }
-        result += AttributedString(String(source[end...]))
+        for range in disabledLinks { result[range].link = nil }
         return result
     }
 
@@ -74,24 +61,6 @@ enum NewsText {
             return String(prefix[..<space]) + "…"
         }
         return prefix.trimmingCharacters(in: .whitespaces) + "…"
-    }
-
-    private static func span(_ label: String, address: String?) -> AttributedString {
-        var span = AttributedString(label)
-        if let address, let url = url(address) { span.link = url }
-        return span
-    }
-
-    private static func bareAddress(_ value: String) -> String {
-        var address = value[...]
-        for (open, close) in [("(", ")"), ("[", "]"), ("{", "}")] {
-            let surplus = address.filter { String($0) == close }.count - address.filter { String($0) == open }.count
-            if surplus <= 0 { continue }
-            while let last = address.last, ".,;:!?".contains(last) { address = address.dropLast() }
-            for _ in 0..<surplus where address.last.map(String.init) == close { address = address.dropLast() }
-        }
-        while let last = address.last, ".,;:!?".contains(last) { address = address.dropLast() }
-        return String(address)
     }
 }
 
@@ -291,12 +260,21 @@ private struct NewsArticleText: UIViewRepresentable {
 
 enum NewsArticleTypography {
     static func render(_ text: String, font: UIFont, color: UIColor, lineSpacing: CGFloat) -> NSAttributedString {
-        let attributes = NSMutableAttributedString(attributedString: NSAttributedString(NewsText.display(text)))
+        let rendered = NewsText.display(text)
+        let attributes = NSMutableAttributedString()
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = lineSpacing
-        attributes.addAttributes([
-            .font: font, .foregroundColor: color, .paragraphStyle: paragraph
-        ], range: NSRange(location: 0, length: attributes.length))
+        for run in rendered.runs {
+            var traits = font.fontDescriptor.symbolicTraits
+            if run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true { traits.insert(.traitBold) }
+            if run.inlinePresentationIntent?.contains(.emphasized) == true { traits.insert(.traitItalic) }
+            let runFont = font.fontDescriptor.withSymbolicTraits(traits).map { UIFont(descriptor: $0, size: font.pointSize) }
+            var style: [NSAttributedString.Key: Any] = [
+                .font: runFont ?? font, .foregroundColor: color, .paragraphStyle: paragraph
+            ]
+            if let link = run.link { style[.link] = link }
+            attributes.append(NSAttributedString(string: String(rendered[run.range].characters), attributes: style))
+        }
 
         #if targetEnvironment(simulator)
         if let descriptor = simulatorEmojiFont {

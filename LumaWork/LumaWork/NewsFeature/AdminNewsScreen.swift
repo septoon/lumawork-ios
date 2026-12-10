@@ -489,7 +489,9 @@ private struct NewsPublicationSheet: View {
             }
         }
         .interactiveDismissDisabled(store.isSaving)
-        .appEditorSheetStyle()
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationBackgroundInteraction(.disabled)
     }
 }
 

@@ -597,7 +597,28 @@ final class AppSessionStore {
     private let api: LumaWorkAuthAPI
     private let emailStorageKey = "LumaWork.auth.email"
 
-    var session: AppSession?
+    @ObservationIgnored private var activeNewsCache: NewsReaderCache?
+
+    var session: AppSession? {
+        didSet {
+            guard let previous = oldValue?.user.id, previous != session?.user.id else { return }
+            if let activeNewsCache {
+                activeNewsCache.close()
+            } else {
+                NewsReaderCache.clear(accountID: previous)
+            }
+            activeNewsCache = nil
+        }
+    }
+
+    func newsCache() -> NewsReaderCache? {
+        guard let accountID = session?.user.id else { return nil }
+        if let activeNewsCache { return activeNewsCache }
+        let cache = NewsReaderCache(accountID: accountID)
+        activeNewsCache = cache
+        return cache
+    }
+
     var email = ""
     var code = ""
     var isCodeSent = false
