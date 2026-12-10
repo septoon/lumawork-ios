@@ -4,6 +4,7 @@ import Observation
 /// Application-owned publishing. It never starts an SO import from a screen appearance.
 @MainActor @Observable final class WorkStatisticsSyncCoordinator {
     private(set) var notice: String?
+    private(set) var publicationRevision: UInt64 = 0
     @ObservationIgnored private let api: WorkStatisticsAPI
     @ObservationIgnored private var access: SimpleOneAccessSnapshot?
     @ObservationIgnored private var index: WorkStatisticsSourceIndex?
@@ -165,6 +166,7 @@ import Observation
                     try validate(access, epoch: stamp)
                     guard receipt.accepted, receipt.requestId == payload.requestId, index?.generation == outbox.generation, !isSourcePassActive else { return }
                     try removeOutbox(); notice = nil
+                    publicationRevision &+= 1
                     return
                 } catch is CancellationError { return }
                 catch {

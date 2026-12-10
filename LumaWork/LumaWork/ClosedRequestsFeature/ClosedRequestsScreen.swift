@@ -19,7 +19,6 @@ struct ClosedRequestsScreen: View {
     let onRequestedActiveRequestHandled: (String) -> Void
 
     @Environment(\.accessibilityReduceMotion) var reduceMotion
-    @Environment(\.scenePhase) var scenePhase
     @AppStorage("ClosedRequestsScreen.activeStatusFilter")
     var activeStatusFilterRaw = ActiveRequestsStatusFilter.available.rawValue
 
@@ -51,7 +50,6 @@ struct ClosedRequestsScreen: View {
     @State var isActiveStatusPickerPresented = false
     @State var isRefreshingSimpleOneData = true
     @State var isRefreshingClosedRequestsArchive = false
-    @State var closedRequestsNoChangeStreak = 0
     @State var closedArchiveProgressFraction = 0.0
     @State var closedArchiveProgressText = ""
     @State var cleanupRangeSelection: LocalArchiveCleanupRange?
@@ -312,9 +310,6 @@ struct ClosedRequestsScreen: View {
                 return
             }
             await refreshSimpleOneRequests(showsSuccessNotice: false, forceCommentsRefresh: false)
-        }
-        .task(id: closedRequestsAutomaticSyncTaskID) {
-            await runClosedRequestsAutomaticSyncLoop()
         }
         .sheet(item: $clientCommentDraft) { draft in
             ClientPersonalCommentEditor(

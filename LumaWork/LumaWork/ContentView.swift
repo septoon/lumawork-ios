@@ -58,6 +58,13 @@ struct ContentView: View {
                 do { try await Task.sleep(for: .seconds(30)) } catch { return }
             }
         }
+        .task(id: "closed-archive|\(scenePhase)|\(sessionStore.isOfflineMode)|\(stores.simpleOneStore.browserAuthKey?.hashValue ?? 0)") {
+            guard scenePhase == .active, !sessionStore.isOfflineMode, stores.simpleOneStore.isAuthorized else { return }
+            await stores.runClosedRequestsAutomaticSync()
+        }
+        .onChange(of: stores.workStatistics.publicationRevision) { _, _ in
+            if scenePhase == .active { stores.leaderboardStore.resumeIfVisible() }
+        }
         .task(id: "\(sessionStore.session?.user.id ?? "")|\(sessionStore.isOfflineMode)") {
             guard !sessionStore.isOfflineMode, stores.gsmProfileStore.needsImportOfferCheck else { return }
             await stores.gsmProfileStore.load()

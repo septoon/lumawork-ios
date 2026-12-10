@@ -32,6 +32,7 @@ extension WorkStatisticsTests {
     await sync.commitBaseline(records:[],narrow:nil,wide:nil)
     try await Task.sleep(for:.milliseconds(100))
     try check(log.all.filter{$0.httpMethod=="PUT"}.count == 1)
+    try check(sync.publicationRevision == 1, "a confirmed snapshot must notify the visible leaderboard")
     sync.endRefresh()
     // Narrow completion must not publish an all-time snapshot.
     let before = log.all.count
@@ -40,6 +41,7 @@ extension WorkStatisticsTests {
     await sync.commitBatch(.init(userID:"fixture-so",scope:.narrow,changes:[],watermark:nil,totalCount:0))
     try await Task.sleep(for:.milliseconds(50))
     try check(log.all.count == before+1)
+    try check(sync.publicationRevision == 1, "a recent-only pass must not refresh the leaderboard")
     try sync.markSourcePassDirty()
     await sync.commitBatch(.init(userID:"fixture-so",scope:.wide,changes:[],watermark:nil,totalCount:0))
     try await Task.sleep(for:.milliseconds(100))

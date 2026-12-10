@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 
 @MainActor
 @Observable
@@ -159,6 +160,20 @@ final class AppDataStores {
         FTPBackgroundDownloadManager.shared.revokeUnauthorized()
         if identity != nil {
             wikiStore.restoreProtectedCache(); ftpStore.restoreProtectedCache(); assistantStore.restoreProtectedCache()
+        }
+    }
+
+    func runClosedRequestsAutomaticSync() async {
+        let logger = Logger(subsystem: "LumaWork", category: "ClosedRequestsSync")
+        while simpleOneStore.isAuthorized, !Task.isCancelled {
+            do {
+                try await closedRequestsStore.refreshClosedArchiveAutomatically(simpleOneStore)
+            } catch is CancellationError {
+                if Task.isCancelled { return }
+            } catch {
+                logger.error("Automatic closed requests sync failed: category=\(NetworkDiagnostics.errorCategory(error), privacy: .public)")
+            }
+            do { try await Task.sleep(for: .seconds(120)) } catch { return }
         }
     }
 

@@ -359,7 +359,7 @@ final class ClosedRequestsStore {
                       closedSyncTaskToken == token, closedSyncGeneration == context.generation else { throw CancellationError() }
                 try workStatistics?.markSourcePassDirty()
                 var watermark = context.watermark
-                if scope == .wide, watermark == nil {
+                if scope == .wide, watermark == nil, snapshot?.syncState?.isWideBaselineTrusted != true {
                     let head = try await simpleOneStore.fetchClosedSyncHead(scope: .wide)
                     try Task.checkCancellation()
                     guard head.userID == userID, simpleOneStore.isAuthorized,
@@ -523,18 +523,42 @@ final class ClosedRequestsStore {
         }
     }
 
-    /// Shared by Requests and Home; never called when opening Analytics.
+    func refreshClosedArchiveAutomatically(_ simpleOneStore: SimpleOneRequestsStore) async throws {
+        if isLoadingSnapshot { try await waitForClosedRequestsSyncAvailability() }
+        guard !isRefreshingVerifiedArchive, !isSynchronizingClosedRequests,
+              !isDeleting, !isImporting else { return }
+        let access = try SimpleOneProtectedAccess.capture()
+        let userID = try await simpleOneStore.closedSyncUserID()
+        try Task.checkCancellation()
+        try SimpleOneProtectedAccess.validate(access)
+        workStatistics?.synchronizeAccess(sourceUserID: userID)
+        if needsVerifiedClosedArchiveBaseline(userID: userID) {
+            try await refreshVerifiedClosedArchive(simpleOneStore)
+        } else if shouldRunWideClosedRequestsSync(userID: userID) {
+            _ = try await synchronizeFromSimpleOne(simpleOneStore, scope: .wide)
+        } else {
+            workStatistics?.resumePending(sourceUserID: userID)
+        }
+    }
+
+    private func needsVerifiedClosedArchiveBaseline(userID: String) -> Bool {
+        needsMerchantTINRepair || snapshot?.syncState?.userID != userID ||
+            snapshot?.syncState?.isWideBaselineTrusted != true || workStatistics?.requiresAuthoritativeBaseline == true
+    }
+
+    /// Shared by automatic refresh, Requests and Home.
     func refreshVerifiedClosedArchive(_ simpleOneStore: SimpleOneRequestsStore, forceBaseline: Bool = false) async throws {
         guard !isRefreshingVerifiedArchive else { return }
         errorMessage = nil; notice = nil
         isRefreshingVerifiedArchive = true
         defer { isRefreshingVerifiedArchive = false; workStatistics?.endRefresh() }
         try await waitForClosedRequestsSyncAvailability()
+        try Task.checkCancellation()
         let access = try SimpleOneProtectedAccess.capture()
         let userID = try await simpleOneStore.closedSyncUserID()
         try SimpleOneProtectedAccess.validate(access)
         workStatistics?.synchronizeAccess(sourceUserID: userID)
-        if forceBaseline || snapshot == nil || needsMerchantTINRepair || snapshot?.syncState?.isWideBaselineTrusted != true || workStatistics?.requiresAuthoritativeBaseline == true {
+        if forceBaseline || needsVerifiedClosedArchiveBaseline(userID: userID) {
             await workStatistics?.beginRefresh(sourceUserID: userID)
             try SimpleOneProtectedAccess.validate(access)
             let narrow = try await simpleOneStore.fetchClosedSyncHead(scope: .narrow)
@@ -553,6 +577,7 @@ final class ClosedRequestsStore {
                 let merged = Self.mergeSnapshot(existing: existing, incoming: parsed)
                 return (parsed.records, merged.snapshot, try JSONEncoder().encode(merged.snapshot))
             }.value
+            try Task.checkCancellation()
             try SimpleOneProtectedAccess.validate(access)
             guard generation == closedSyncGeneration else { throw CancellationError() }
             try Self.saveSnapshotDataToDisk(prepared.2)
@@ -580,10 +605,10 @@ final class ClosedRequestsStore {
             userID: userID,
             narrowWatermark: narrow,
             wideWatermark: wide,
-            wideConditionRevision: wide == nil ? nil : ClosedRequestsArchiveQuery.revision,
-            lastNarrowSuccessAt: narrow == nil ? nil : now,
-            lastWideSuccessAt: wide == nil ? nil : now,
-            isWideBaselineTrusted: wide != nil,
+            wideConditionRevision: ClosedRequestsArchiveQuery.revision,
+            lastNarrowSuccessAt: now,
+            lastWideSuccessAt: now,
+            isWideBaselineTrusted: true,
             requiresNarrowFullReconciliation: false,
             recordsBySysID: snapshot.syncState?.userID == userID
                 ? snapshot.syncState?.recordsBySysID ?? [:]

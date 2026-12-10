@@ -136,6 +136,7 @@ struct ClosedSyncTests {
             ("unseeded historical polling does not start an implicit backfill", unseededWide),
             ("updates to old closed requests still arrive through historical deltas", oldRequestDelta),
             ("an empty head is rechecked later without downloading history", emptyWideHead),
+            ("a verified empty archive picks up every newly available closure", verifiedEmptyArchive),
             ("automatic store sync runs preflight before dirty and closes publication lifecycle", publishingLifecycle)
         ]
         for (name, test) in cases {
@@ -372,6 +373,19 @@ struct ClosedSyncTests {
         server.rows = [fixture("new-head")]
         let later = try await store.synchronizeFromSimpleOne(simpleOne, scope: .wide)
         try expect(later == 1 && store.snapshot?.records.first?.requestNumber == "REQ-new-head", "A later historical change stayed invisible")
+    }
+
+    @MainActor static func verifiedEmptyArchive() async throws {
+        let server = FixtureServer()
+        server.filtersUpdates = true
+        let store = SyncStoreHarness(snapshot: ClosedRequestsSnapshot(fileName: "empty", importedAt: Date(), records: []))
+        await store.setClosedRequestsSyncBaseline(userID: "user", narrow: nil, wide: nil)
+        try expect(store.snapshot?.syncState?.isWideBaselineTrusted == true, "An empty verified export must establish a baseline")
+
+        server.rows = [fixture("z"), fixture("a")]
+        server.versions["a"] = "2025-01-01 00:00:00"
+        let updated = try await store.synchronizeFromSimpleOne(SyncSimpleOneHarness(service: service(server)), scope: .wide)
+        try expect(updated == 2, "The initial scan after an empty baseline missed a newly available closure")
     }
 
     @MainActor static func publishingLifecycle() async throws {
