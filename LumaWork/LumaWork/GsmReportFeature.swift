@@ -18,9 +18,10 @@ struct GsmReportResponse: Codable, Hashable {
     let errorOutput: String?
 }
 
-private struct GsmOdometerSuggestionResponse: Decodable {
+struct GsmReportInputs: Decodable {
     let month: String
     let startOdometer: Int?
+    let dailyMileage: [GsmReportDayMileage]?
 }
 
 nonisolated struct GsmProjectOption: Codable, Hashable, Identifiable, Sendable {
@@ -483,7 +484,7 @@ final class GsmProfileSettingsStore {
     }
 }
 
-struct GsmReportDayMileage: Encodable {
+struct GsmReportDayMileage: Codable {
     let day: Int
     let odometer: Int?
     let estimatedKm: Int?
@@ -495,6 +496,7 @@ struct GsmReportAPI {
         let startOdometer: Int
         let endOdometer: Int?
         let dailyMileage: [GsmReportDayMileage]?
+        let removedEstimatedMileageDays: [Int]?
     }
 
     private static let monthPattern = #"^\d{4}-(0[1-9]|1[0-2])$"#
@@ -509,13 +511,17 @@ struct GsmReportAPI {
         self.session = session
     }
 
-    func sendReport(month: String, startOdometer: Int, endOdometer: Int?, dailyMileage: [GsmReportDayMileage]) async throws -> GsmReportResponse {
+    func sendReport(
+        month: String, startOdometer: Int, endOdometer: Int?,
+        dailyMileage: [GsmReportDayMileage], removedEstimatedMileageDays: [Int]
+    ) async throws -> GsmReportResponse {
         let normalizedMonth = month.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isValidMonth(normalizedMonth) else {
             throw AppServiceError.message("Месяц должен быть в формате YYYY-MM.")
         }
 
-        let path = dailyMileage.isEmpty ? "api/v2/gsm/report" : "api/v2/gsm/report/daily-mileage"
+        let hasDailyEdits = !dailyMileage.isEmpty || !removedEstimatedMileageDays.isEmpty
+        let path = hasDailyEdits ? "api/v2/gsm/report/daily-mileage" : "api/v2/gsm/report"
         guard let authToken, !authToken.isEmpty, let reportURL = endpointURL(path: path) else {
             throw AppServiceError.message("Требуется авторизация.")
         }
@@ -531,7 +537,8 @@ struct GsmReportAPI {
                 month: normalizedMonth,
                 startOdometer: startOdometer,
                 endOdometer: endOdometer,
-                dailyMileage: dailyMileage.isEmpty ? nil : dailyMileage
+                dailyMileage: dailyMileage.isEmpty ? nil : dailyMileage,
+                removedEstimatedMileageDays: removedEstimatedMileageDays.isEmpty ? nil : removedEstimatedMileageDays
             )
         )
 
@@ -569,7 +576,15 @@ struct GsmReportAPI {
         return result
     }
 
-    func fetchStartOdometerSuggestion(month: String, forReport: Bool = false) async throws -> Int? {
+    func fetchStartOdometerSuggestion(month: String) async throws -> Int? {
+        try await fetchOdometerData(month: month, forReport: false)?.startOdometer
+    }
+
+    func fetchReportInputs(month: String) async throws -> GsmReportInputs? {
+        try await fetchOdometerData(month: month, forReport: true)
+    }
+
+    private func fetchOdometerData(month: String, forReport: Bool) async throws -> GsmReportInputs? {
         let normalizedMonth = month.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isValidMonth(normalizedMonth) else {
             throw AppServiceError.message("Месяц должен быть в формате YYYY-MM.")
@@ -594,9 +609,8 @@ struct GsmReportAPI {
               (200 ..< 300).contains(httpResponse.statusCode) else {
             throw AppServiceError.message(backendMessage(from: data) ?? "Не удалось загрузить одометр.")
         }
-        let suggestion = try JSONDecoder().decode(GsmOdometerSuggestionResponse.self, from: data)
-        guard suggestion.month == normalizedMonth else { return nil }
-        return suggestion.startOdometer
+        let inputs = try JSONDecoder().decode(GsmReportInputs.self, from: data)
+        return inputs.month == normalizedMonth ? inputs : nil
     }
 
     static func isValidMonth(_ value: String) -> Bool {
@@ -690,11 +704,14 @@ final class GsmReportStore {
         }
     }
 
-    func reportStartOdometer(for month: String) async throws -> Int? {
-        try await api.fetchStartOdometerSuggestion(month: month, forReport: true)
+    func reportInputs(for month: String) async throws -> GsmReportInputs? {
+        try await api.fetchReportInputs(month: month)
     }
 
-    func send(month: String, startOdometer: Int, endOdometer: Int?, dailyMileage: [GsmReportDayMileage]) async -> SendOutcome {
+    func send(
+        month: String, startOdometer: Int, endOdometer: Int?,
+        dailyMileage: [GsmReportDayMileage], removedEstimatedMileageDays: [Int]
+    ) async -> SendOutcome {
         guard !isSending else { return .cancelled }
 
         let normalizedMonth = month.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -712,7 +729,8 @@ final class GsmReportStore {
 
         do {
             let response = try await api.sendReport(
-                month: normalizedMonth, startOdometer: startOdometer, endOdometer: endOdometer, dailyMileage: dailyMileage
+                month: normalizedMonth, startOdometer: startOdometer, endOdometer: endOdometer,
+                dailyMileage: dailyMileage, removedEstimatedMileageDays: removedEstimatedMileageDays
             )
             if response.skipEmail != true, !response.confirmsEmailDelivery {
                 let message = "ГСМ отчет сформирован, но письмо не отправлено. Повторите попытку."
@@ -788,6 +806,8 @@ struct GsmReportScreen: View {
     @State private var odometer = ""
     @State private var endOdometerText = ""
     @State private var mileageDrafts: [DayMileageDraft] = []
+    @State private var savedEstimates: [Int: Int] = [:]
+    @State private var submittedEstimateDays: Set<Int> = []
     @State private var loadedOdometerMonth: String?
     @State private var odometerLoadFailed = false
     private let onFinished: () -> Void
@@ -891,10 +911,22 @@ struct GsmReportScreen: View {
 
                     Button {
                         guard canSend, let startOdometer else { return }
+                        let changes = dailyMileage.compactMap { entry -> GsmReportDayMileage? in
+                            let changed = entry.estimatedKm != savedEstimates[entry.day] || submittedEstimateDays.contains(entry.day)
+                            let estimate = changed ? entry.estimatedKm : nil
+                            guard estimate != nil || entry.odometer != nil else { return nil }
+                            return GsmReportDayMileage(day: entry.day, odometer: entry.odometer, estimatedKm: estimate)
+                        }
+                        let remaining = Set(dailyMileage.compactMap { $0.estimatedKm == nil ? nil : $0.day })
+                        let removed = submittedEstimateDays.union(savedEstimates.keys).subtracting(remaining).sorted()
+                        // A failed report or lost response may still have saved the estimates.
+                        submittedEstimateDays.formUnion(changes.compactMap { $0.estimatedKm == nil ? nil : $0.day })
+                        submittedEstimateDays.formUnion(removed)
                         Task {
                             await sendReport(
                                 month: month, startOdometer: Int(startOdometer),
-                                endOdometer: endOdometer.map(Int.init), dailyMileage: dailyMileage
+                                endOdometer: endOdometer.map(Int.init), dailyMileage: changes,
+                                removedEstimatedMileageDays: removed
                             )
                         }
                     } label: {
@@ -929,10 +961,20 @@ struct GsmReportScreen: View {
             loadedOdometerMonth = nil
             endOdometerText = ""
             mileageDrafts = []
+            savedEstimates = [:]
+            submittedEstimateDays = []
             do {
-                let value = try await store.reportStartOdometer(for: month)
+                let inputs = try await store.reportInputs(for: month)
                 guard !Task.isCancelled, monthKey == month else { return }
-                odometer = value.map(String.init) ?? ""
+                odometer = inputs?.startOdometer.map(String.init) ?? ""
+                for entry in inputs?.dailyMileage ?? [] {
+                    if let estimate = entry.estimatedKm {
+                        savedEstimates[entry.day] = estimate
+                    }
+                }
+                mileageDrafts = savedEstimates.keys.sorted().compactMap { day in
+                    savedEstimates[day].map { DayMileageDraft(day: day, estimatedKm: String($0)) }
+                }
                 odometerLoadFailed = false
             } catch {
                 guard !Task.isCancelled, monthKey == month else { return }
@@ -1026,8 +1068,14 @@ struct GsmReportScreen: View {
     }
 
     @MainActor
-    private func sendReport(month: String, startOdometer: Int, endOdometer: Int?, dailyMileage: [GsmReportDayMileage]) async {
-        switch await store.send(month: month, startOdometer: startOdometer, endOdometer: endOdometer, dailyMileage: dailyMileage) {
+    private func sendReport(
+        month: String, startOdometer: Int, endOdometer: Int?,
+        dailyMileage: [GsmReportDayMileage], removedEstimatedMileageDays: [Int]
+    ) async {
+        switch await store.send(
+            month: month, startOdometer: startOdometer, endOdometer: endOdometer,
+            dailyMileage: dailyMileage, removedEstimatedMileageDays: removedEstimatedMileageDays
+        ) {
         case let .success(message):
             AppBannerCenter.shared.show(message, style: .success)
             onFinished()
