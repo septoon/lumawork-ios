@@ -484,7 +484,7 @@ final class GsmProfileSettingsStore {
     }
 }
 
-struct GsmReportDayMileage: Codable {
+struct GsmReportDayMileage: Codable, Hashable {
     let day: Int
     let odometer: Int?
     let estimatedKm: Int?
@@ -495,8 +495,27 @@ struct GsmReportAPI {
         let month: String
         let startOdometer: Int
         let endOdometer: Int?
-        let dailyMileage: [GsmReportDayMileage]?
-        let removedEstimatedMileageDays: [Int]?
+    }
+
+    private struct DayChange: Encodable {
+        let month: String
+        let original: GsmReportDayMileage
+        let edited: GsmReportDayMileage
+
+        enum CodingKeys: String, CodingKey { case month, day, odometer, estimatedKm }
+
+        func encode(to encoder: Encoder) throws {
+            var body = encoder.container(keyedBy: CodingKeys.self)
+            try body.encode(month, forKey: .month)
+            try body.encode(original.day, forKey: .day)
+            // Omit unchanged fields and encode cleared values as null.
+            if original.odometer != edited.odometer {
+                try body.encode(edited.odometer, forKey: .odometer)
+            }
+            if original.estimatedKm != edited.estimatedKm {
+                try body.encode(edited.estimatedKm, forKey: .estimatedKm)
+            }
+        }
     }
 
     private static let monthPattern = #"^\d{4}-(0[1-9]|1[0-2])$"#
@@ -512,16 +531,14 @@ struct GsmReportAPI {
     }
 
     func sendReport(
-        month: String, startOdometer: Int, endOdometer: Int?,
-        dailyMileage: [GsmReportDayMileage], removedEstimatedMileageDays: [Int]
+        month: String, startOdometer: Int, endOdometer: Int?
     ) async throws -> GsmReportResponse {
         let normalizedMonth = month.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isValidMonth(normalizedMonth) else {
             throw AppServiceError.message("Месяц должен быть в формате YYYY-MM.")
         }
 
-        let hasDailyEdits = !dailyMileage.isEmpty || !removedEstimatedMileageDays.isEmpty
-        let path = hasDailyEdits ? "api/v2/gsm/report/daily-mileage" : "api/v2/gsm/report"
+        let path = "api/v2/gsm/report"
         guard let authToken, !authToken.isEmpty, let reportURL = endpointURL(path: path) else {
             throw AppServiceError.message("Требуется авторизация.")
         }
@@ -536,9 +553,7 @@ struct GsmReportAPI {
             RequestBody(
                 month: normalizedMonth,
                 startOdometer: startOdometer,
-                endOdometer: endOdometer,
-                dailyMileage: dailyMileage.isEmpty ? nil : dailyMileage,
-                removedEstimatedMileageDays: removedEstimatedMileageDays.isEmpty ? nil : removedEstimatedMileageDays
+                endOdometer: endOdometer
             )
         )
 
@@ -576,6 +591,33 @@ struct GsmReportAPI {
         return result
     }
 
+    func saveDay(
+        month: String, original: GsmReportDayMileage, edited: GsmReportDayMileage
+    ) async throws -> [GsmReportDayMileage] {
+        guard let authToken, !authToken.isEmpty, let url = endpointURL(path: "api/v2/gsm/report/daily-mileage") else {
+            throw AppServiceError.message("Требуется авторизация.")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "PATCH"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONEncoder().encode(DayChange(month: month, original: original, edited: edited))
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
+            let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String
+            throw AppServiceError.message(message ?? "Не удалось сохранить пробег. Повторите попытку.")
+        }
+        let inputs = try JSONDecoder().decode(GsmReportInputs.self, from: data)
+        let saved = inputs.dailyMileage?.first { $0.day == original.day }
+        guard inputs.month == month, let entries = inputs.dailyMileage,
+              original.odometer == edited.odometer || saved?.odometer == edited.odometer,
+              original.estimatedKm == edited.estimatedKm || saved?.estimatedKm == edited.estimatedKm else {
+            throw AppServiceError.message("Сервер не подтвердил сохранение пробега.")
+        }
+        return entries
+    }
+
     func fetchStartOdometerSuggestion(month: String) async throws -> Int? {
         try await fetchOdometerData(month: month, forReport: false)?.startOdometer
     }
@@ -610,7 +652,10 @@ struct GsmReportAPI {
             throw AppServiceError.message(backendMessage(from: data) ?? "Не удалось загрузить одометр.")
         }
         let inputs = try JSONDecoder().decode(GsmReportInputs.self, from: data)
-        return inputs.month == normalizedMonth ? inputs : nil
+        guard inputs.month == normalizedMonth else {
+            throw AppServiceError.message("Сервер вернул данные за другой месяц.")
+        }
+        return inputs
     }
 
     static func isValidMonth(_ value: String) -> Bool {
@@ -708,9 +753,14 @@ final class GsmReportStore {
         try await api.fetchReportInputs(month: month)
     }
 
+    func saveDay(
+        month: String, original: GsmReportDayMileage, edited: GsmReportDayMileage
+    ) async throws -> [GsmReportDayMileage] {
+        try await api.saveDay(month: month, original: original, edited: edited)
+    }
+
     func send(
-        month: String, startOdometer: Int, endOdometer: Int?,
-        dailyMileage: [GsmReportDayMileage], removedEstimatedMileageDays: [Int]
+        month: String, startOdometer: Int, endOdometer: Int?
     ) async -> SendOutcome {
         guard !isSending else { return .cancelled }
 
@@ -729,8 +779,7 @@ final class GsmReportStore {
 
         do {
             let response = try await api.sendReport(
-                month: normalizedMonth, startOdometer: startOdometer, endOdometer: endOdometer,
-                dailyMileage: dailyMileage, removedEstimatedMileageDays: removedEstimatedMileageDays
+                month: normalizedMonth, startOdometer: startOdometer, endOdometer: endOdometer
             )
             if response.skipEmail != true, !response.confirmsEmailDelivery {
                 let message = "ГСМ отчет сформирован, но письмо не отправлено. Повторите попытку."
@@ -784,30 +833,12 @@ private extension GsmReportResponse {
 }
 
 struct GsmReportScreen: View {
-    private struct DayMileageDraft: Identifiable {
-        let day: Int
-        var odometer = ""
-        var estimatedKm = ""
-
-        var id: Int { day }
-
-        var entry: GsmReportDayMileage? {
-            let reading = Int32(odometer).map(Int.init)
-            let estimate = Int32(estimatedKm).map(Int.init)
-            guard odometer.isEmpty || reading != nil, estimatedKm.isEmpty || estimate != nil,
-                  reading != nil || estimate != nil else { return nil }
-            return GsmReportDayMileage(day: day, odometer: reading, estimatedKm: estimate)
-        }
-    }
-
     @State var store: GsmReportStore
     @State private var selectedYear: Int
     @State private var selectedMonth: Int
     @State private var odometer = ""
     @State private var endOdometerText = ""
-    @State private var mileageDrafts: [DayMileageDraft] = []
-    @State private var savedEstimates: [Int: Int] = [:]
-    @State private var submittedEstimateDays: Set<Int> = []
+    @State private var dailyMileage: [GsmReportDayMileage] = []
     @State private var loadedOdometerMonth: String?
     @State private var odometerLoadFailed = false
     private let onFinished: () -> Void
@@ -831,9 +862,9 @@ struct GsmReportScreen: View {
         let startOdometer = valuesReady ? Int32(odometer) : nil
         let endOdometer = valuesReady ? Int32(endOdometerText) : nil
         let reversedOdometers = startOdometer.map { start in endOdometer.map { $0 < start } ?? false } ?? false
-        let dailyMileage = mileageDrafts.compactMap(\.entry)
-        let canSend = !store.isSending && startOdometer != nil && !reversedOdometers &&
-            (endOdometerText.isEmpty || endOdometer != nil) && dailyMileage.count == mileageDrafts.count
+        let duplicateEnd = endOdometer != nil && dailyMileage.contains { $0.day == monthDays.last && $0.odometer != nil }
+        let canSend = !store.isSending && startOdometer != nil && !reversedOdometers && !duplicateEnd &&
+            (endOdometerText.isEmpty || endOdometer != nil)
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -881,7 +912,8 @@ struct GsmReportScreen: View {
                     .disabled(store.isSending)
 
                     VStack(alignment: .leading, spacing: 7) {
-                        odometerField("Стартовый одометр, км", text: $odometer, placeholder: valuesReady ? "Введите пробег" : "Загрузка…")
+                        GsmOdometerField(title: "Стартовый одометр, км", text: $odometer, placeholder: valuesReady ? "Введите пробег" : "Загрузка…")
+                            .disabled(!valuesReady || store.isSending)
                         if valuesReady, odometerLoadFailed {
                             Text("Не удалось загрузить одометр. Введите пробег вручную.")
                                 .font(.footnote)
@@ -895,9 +927,14 @@ struct GsmReportScreen: View {
                     }
 
                     VStack(alignment: .leading, spacing: 7) {
-                        odometerField("Одометр на конец месяца, км", text: $endOdometerText, placeholder: "Необязательно")
+                        GsmOdometerField(title: "Одометр на конец месяца, км", text: $endOdometerText)
+                            .disabled(!valuesReady || store.isSending)
                         if valuesReady, !endOdometerText.isEmpty, endOdometer == nil {
                             Text("Введите значение до 2 147 483 647 км.")
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.dangerTint)
+                        } else if duplicateEnd {
+                            Text("Одометр за последний день уже указан в «Пробеге по дням». Оставьте одно показание.")
                                 .font(.footnote)
                                 .foregroundStyle(AppTheme.dangerTint)
                         } else if reversedOdometers {
@@ -907,26 +944,39 @@ struct GsmReportScreen: View {
                         }
                     }
 
-                    dailyMileageFields
+                    if valuesReady && odometerLoadFailed {
+                        Button("Пробег по дням · Повторить загрузку") {
+                            Task { await loadInputs(month) }
+                        }
+                        .disabled(store.isSending)
+                    } else {
+                        NavigationLink {
+                            GsmDailyMileageScreen(store: store, month: month, days: monthDays, entries: $dailyMileage)
+                        } label: {
+                            HStack {
+                                Text("Пробег по дням")
+                                    .foregroundStyle(AppTheme.ink)
+                                Spacer()
+                                if valuesReady {
+                                    Text(String(dailyMileage.count)).monospacedDigit()
+                                } else {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                            }
+                            .foregroundStyle(AppTheme.mutedTint)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .disabled(store.isSending || !valuesReady)
+                    }
 
                     Button {
                         guard canSend, let startOdometer else { return }
-                        let changes = dailyMileage.compactMap { entry -> GsmReportDayMileage? in
-                            let changed = entry.estimatedKm != savedEstimates[entry.day] || submittedEstimateDays.contains(entry.day)
-                            let estimate = changed ? entry.estimatedKm : nil
-                            guard estimate != nil || entry.odometer != nil else { return nil }
-                            return GsmReportDayMileage(day: entry.day, odometer: entry.odometer, estimatedKm: estimate)
-                        }
-                        let remaining = Set(dailyMileage.compactMap { $0.estimatedKm == nil ? nil : $0.day })
-                        let removed = submittedEstimateDays.union(savedEstimates.keys).subtracting(remaining).sorted()
-                        // A failed report or lost response may still have saved the estimates.
-                        submittedEstimateDays.formUnion(changes.compactMap { $0.estimatedKm == nil ? nil : $0.day })
-                        submittedEstimateDays.formUnion(removed)
                         Task {
                             await sendReport(
                                 month: month, startOdometer: Int(startOdometer),
-                                endOdometer: endOdometer.map(Int.init), dailyMileage: changes,
-                                removedEstimatedMileageDays: removed
+                                endOdometer: endOdometer.map(Int.init)
                             )
                         }
                     } label: {
@@ -958,123 +1008,36 @@ struct GsmReportScreen: View {
         .appSidebarBackButton()
         .scrollDismissesKeyboard(.interactively)
         .task(id: month) {
-            loadedOdometerMonth = nil
+            // Returning from day editing must keep both monthly fields intact.
+            guard loadedOdometerMonth != month else { return }
             endOdometerText = ""
-            mileageDrafts = []
-            savedEstimates = [:]
-            submittedEstimateDays = []
-            do {
-                let inputs = try await store.reportInputs(for: month)
-                guard !Task.isCancelled, monthKey == month else { return }
-                odometer = inputs?.startOdometer.map(String.init) ?? ""
-                for entry in inputs?.dailyMileage ?? [] {
-                    if let estimate = entry.estimatedKm {
-                        savedEstimates[entry.day] = estimate
-                    }
-                }
-                mileageDrafts = savedEstimates.keys.sorted().compactMap { day in
-                    savedEstimates[day].map { DayMileageDraft(day: day, estimatedKm: String($0)) }
-                }
-                odometerLoadFailed = false
-            } catch {
-                guard !Task.isCancelled, monthKey == month else { return }
-                odometer = ""
-                odometerLoadFailed = true
-            }
-            loadedOdometerMonth = month
+            odometer = ""
+            dailyMileage = []
+            await loadInputs(month)
         }
     }
 
-    private var dailyMileageFields: some View {
-        let calendar = Calendar(identifier: .gregorian)
-        let date = calendar.date(from: DateComponents(year: selectedYear, month: selectedMonth))
-        let days = date.flatMap { calendar.range(of: .day, in: .month, for: $0) } ?? 1 ..< 32
-        let availableDays = days.filter { day in !mileageDrafts.contains { $0.day == day } }
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("Пробег по дням")
-                .font(.headline)
-                .foregroundStyle(AppTheme.ink)
-            Text("Одометр на конец дня. Оценочный пробег заменяет автоматическую оценку за этот день.")
-                .font(.footnote)
-                .foregroundStyle(AppTheme.mutedTint)
-
-            ForEach($mileageDrafts) { $draft in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text(String(format: "%02d.%02d", draft.day, selectedMonth))
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Button(role: .destructive) {
-                            mileageDrafts.removeAll { $0.day == draft.day }
-                        } label: {
-                            Image(systemName: "minus.circle")
-                        }
-                        .accessibilityLabel(Text("Удалить запись за \(draft.day)-е число"))
-                    }
-                    if draft.day == days.last {
-                        Text("Одометр за этот день укажите в поле «Одометр на конец месяца».")
-                            .font(.footnote)
-                            .foregroundStyle(AppTheme.mutedTint)
-                    } else {
-                        odometerField("Одометр, км", text: $draft.odometer, placeholder: "Необязательно")
-                    }
-                    odometerField("Оценочный пробег, км", text: $draft.estimatedKm, placeholder: "Необязательно")
-                    if draft.entry == nil {
-                        Text(draft.day == days.last
-                             ? "Введите оценочный пробег от 0 до 2 147 483 647 км."
-                             : "Заполните хотя бы одно поле. Максимум 2 147 483 647 км.")
-                            .font(.footnote)
-                            .foregroundStyle(AppTheme.mutedTint)
-                    }
-                }
-            }
-
-            Menu {
-                ForEach(availableDays, id: \.self) { day in
-                    Button(String(format: "%02d.%02d", day, selectedMonth)) {
-                        mileageDrafts.append(DayMileageDraft(day: day))
-                        mileageDrafts.sort { $0.day < $1.day }
-                    }
-                }
-            } label: {
-                Label("Добавить день", systemImage: "plus.circle")
-            }
-            .disabled(availableDays.isEmpty)
+    private func loadInputs(_ month: String) async {
+        loadedOdometerMonth = nil
+        do {
+            let inputs = try await store.reportInputs(for: month)
+            guard !Task.isCancelled, monthKey == month else { return }
+            if odometer.isEmpty { odometer = inputs?.startOdometer.map(String.init) ?? "" }
+            dailyMileage = inputs?.dailyMileage ?? []
+            odometerLoadFailed = false
+        } catch {
+            guard !Task.isCancelled, monthKey == month else { return }
+            odometerLoadFailed = true
         }
-        .disabled(store.isSending || loadedOdometerMonth != monthKey)
-    }
-
-    private func odometerField(_ title: String, text: Binding<String>, placeholder: String) -> some View {
-        let isReady = loadedOdometerMonth == monthKey
-        return VStack(alignment: .leading, spacing: 7) {
-            Text(title)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(AppTheme.mutedTint)
-            TextField(placeholder, text: Binding(
-                get: { isReady ? text.wrappedValue : "" },
-                set: { value in
-                    if value.count <= 10, value.allSatisfy({ $0.isASCII && $0.isNumber }) {
-                        text.wrappedValue = value
-                    }
-                }
-            ))
-            .accessibilityLabel(title)
-            .keyboardType(.numberPad)
-            .padding(12)
-            .background(AppTheme.softFill.opacity(0.66), in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.border, lineWidth: 1))
-            .disabled(!isReady || store.isSending)
-        }
+        loadedOdometerMonth = month
     }
 
     @MainActor
     private func sendReport(
-        month: String, startOdometer: Int, endOdometer: Int?,
-        dailyMileage: [GsmReportDayMileage], removedEstimatedMileageDays: [Int]
+        month: String, startOdometer: Int, endOdometer: Int?
     ) async {
         switch await store.send(
-            month: month, startOdometer: startOdometer, endOdometer: endOdometer,
-            dailyMileage: dailyMileage, removedEstimatedMileageDays: removedEstimatedMileageDays
+            month: month, startOdometer: startOdometer, endOdometer: endOdometer
         ) {
         case let .success(message):
             AppBannerCenter.shared.show(message, style: .success)
@@ -1084,6 +1047,13 @@ struct GsmReportScreen: View {
         case .cancelled:
             break
         }
+    }
+
+    private var monthDays: Range<Int> {
+        let calendar = Calendar(identifier: .gregorian)
+        let components = DateComponents(year: selectedYear, month: selectedMonth)
+        guard let date = calendar.date(from: components) else { return 1..<1 }
+        return calendar.range(of: .day, in: .month, for: date) ?? 1..<1
     }
 
     private var monthKey: String {
@@ -1100,6 +1070,168 @@ struct GsmReportScreen: View {
         formatter.locale = AppLocale.russian
         return formatter.standaloneMonthSymbols[max(0, month - 1)]
             .capitalized(with: AppLocale.russian)
+    }
+}
+
+private struct GsmOdometerField: View {
+    let title: String
+    @Binding var text: String
+    var placeholder = "Необязательно"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(AppTheme.mutedTint)
+            TextField(placeholder, text: Binding(
+                get: { text },
+                set: { value in
+                    if value.count <= 10, value.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                        text = value
+                    }
+                }
+            ))
+            .accessibilityLabel(title)
+            .keyboardType(.numberPad)
+            .padding(12)
+            .background(AppTheme.softFill.opacity(0.66), in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.border, lineWidth: 1))
+        }
+    }
+}
+
+private struct GsmDailyMileageScreen: View {
+    let store: GsmReportStore
+    let month: String
+    let days: Range<Int>
+    @Binding var entries: [GsmReportDayMileage]
+    @State private var selected: GsmReportDayMileage?
+
+    private var availableDays: [Int] {
+        let filled = Set(entries.map(\.day))
+        return days.filter { !filled.contains($0) }
+    }
+
+    private func dateLabel(_ day: Int) -> String {
+        String(format: "%02d", day) + "." + month.suffix(2) + "." + month.prefix(4)
+    }
+
+    var body: some View {
+        let available = availableDays
+        List {
+            Section {
+                Menu {
+                    ForEach(available, id: \.self) { day in
+                        Button(dateLabel(day)) {
+                            selected = GsmReportDayMileage(day: day, odometer: nil, estimatedKm: nil)
+                        }
+                    }
+                } label: {
+                    Label("Добавить день", systemImage: "plus.circle")
+                }
+                .disabled(available.isEmpty)
+                ForEach(entries, id: \.day) { entry in
+                    Button {
+                        selected = entry
+                    } label: {
+                        HStack {
+                            Text(dateLabel(entry.day)).fontWeight(.medium)
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 2) {
+                                if let km = entry.odometer { Text("Одометр \(String(km)) км") }
+                                if let km = entry.estimatedKm { Text("Оценка \(String(km)) км") }
+                            }
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .monospacedDigit()
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } footer: {
+                Text("Оценочный пробег заменяет автоматическую оценку за этот день.")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(AppTheme.background.ignoresSafeArea())
+        .navigationTitle("Пробег по дням")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $selected) { entry in
+            GsmMileageDayEditor(store: store, month: month, entries: $entries, original: entry)
+                .navigationTitle(dateLabel(entry.day))
+        }
+    }
+}
+
+private struct GsmMileageDayEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let store: GsmReportStore
+    let month: String
+    @Binding var entries: [GsmReportDayMileage]
+    let original: GsmReportDayMileage
+    @State private var odometer: String
+    @State private var estimate: String
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+
+    init(store: GsmReportStore, month: String, entries: Binding<[GsmReportDayMileage]>, original: GsmReportDayMileage) {
+        self.store = store
+        self.month = month
+        _entries = entries
+        self.original = original
+        _odometer = State(initialValue: original.odometer.map(String.init) ?? "")
+        _estimate = State(initialValue: original.estimatedKm.map(String.init) ?? "")
+    }
+
+    var body: some View {
+        let edited = GsmReportDayMileage(
+            day: original.day, odometer: Int(odometer), estimatedKm: Int(estimate)
+        )
+        let invalid = (edited.odometer ?? 0) > Int32.max || (edited.estimatedKm ?? 0) > Int32.max
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                GsmOdometerField(title: "Одометр на конец дня, км", text: $odometer)
+                GsmOdometerField(title: "Оценочный пробег за день, км", text: $estimate)
+                if invalid {
+                    Text("Введите значение до 2 147 483 647 км.")
+                        .foregroundStyle(AppTheme.dangerTint)
+                } else if odometer.isEmpty && estimate.isEmpty {
+                    Text(edited == original ? "Заполните хотя бы одно поле." : "После сохранения дата исчезнет из списка.")
+                        .foregroundStyle(AppTheme.mutedTint)
+                }
+                if let errorMessage {
+                    Text(errorMessage).foregroundStyle(AppTheme.dangerTint)
+                }
+                Button {
+                    isSaving = true
+                    errorMessage = nil
+                    Task {
+                        defer { isSaving = false }
+                        do {
+                            entries = try await store.saveDay(month: month, original: original, edited: edited)
+                            dismiss()
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
+                    }
+                } label: {
+                    Text(isSaving ? "Сохраняем…" : "Сохранить")
+                }
+                .buttonStyle(AppActionButtonStyle())
+                .disabled(invalid || edited == original)
+                .opacity(invalid || edited == original ? 0.5 : 1)
+            }
+            .padding(20)
+            .disabled(isSaving)
+        }
+        .background(AppTheme.background.ignoresSafeArea())
+        .scrollDismissesKeyboard(.interactively)
+        .navigationBarBackButtonHidden(isSaving)
+        .interactiveDismissDisabled(isSaving)
     }
 }
 
