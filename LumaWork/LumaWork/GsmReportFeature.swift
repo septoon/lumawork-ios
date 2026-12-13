@@ -488,6 +488,7 @@ struct GsmReportDayMileage: Codable, Hashable {
     let day: Int
     let odometer: Int?
     let estimatedKm: Int?
+    var automaticEstimatedKm: Int? = nil
 }
 
 struct GsmReportAPI {
@@ -597,7 +598,7 @@ struct GsmReportAPI {
         guard let authToken, !authToken.isEmpty, let url = endpointURL(path: "api/v2/gsm/report/daily-mileage") else {
             throw AppServiceError.message("Требуется авторизация.")
         }
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url.appending(queryItems: [Self.automaticMileageQuery]))
         request.httpMethod = "PATCH"
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -638,6 +639,7 @@ struct GsmReportAPI {
             throw AppServiceError.message("Требуется авторизация.")
         }
         components.queryItems = [URLQueryItem(name: "month", value: normalizedMonth)]
+        if forReport { components.queryItems?.append(Self.automaticMileageQuery) }
         guard let url = components.url else {
             throw AppServiceError.message("Не удалось подготовить запрос одометра.")
         }
@@ -661,6 +663,8 @@ struct GsmReportAPI {
     static func isValidMonth(_ value: String) -> Bool {
         value.range(of: monthPattern, options: .regularExpression) != nil
     }
+
+    private static let automaticMileageQuery = URLQueryItem(name: "includeAutomaticMileage", value: "true")
 
     private func endpointURL(path: String) -> URL? {
         guard let apiOrigin,
@@ -934,7 +938,7 @@ struct GsmReportScreen: View {
                                 .font(.footnote)
                                 .foregroundStyle(AppTheme.dangerTint)
                         } else if duplicateEnd {
-                            Text("Одометр за последний день уже указан в «Пробеге по дням». Оставьте одно показание.")
+                            Text("Одометр за последний день уже указан в разделе «Оценочный пробег». Оставьте одно показание.")
                                 .font(.footnote)
                                 .foregroundStyle(AppTheme.dangerTint)
                         } else if reversedOdometers {
@@ -945,16 +949,19 @@ struct GsmReportScreen: View {
                     }
 
                     if valuesReady && odometerLoadFailed {
-                        Button("Пробег по дням · Повторить загрузку") {
+                        Button("Оценочный пробег · Повторить загрузку") {
                             Task { await loadInputs(month) }
                         }
                         .disabled(store.isSending)
                     } else {
                         NavigationLink {
-                            GsmDailyMileageScreen(store: store, month: month, days: monthDays, entries: $dailyMileage)
+                            GsmDailyMileageScreen(
+                                store: store, month: month, periodLabel: "\(monthName(selectedMonth)) \(String(selectedYear))",
+                                days: monthDays, entries: $dailyMileage
+                            )
                         } label: {
                             HStack {
-                                Text("Пробег по дням")
+                                Text("Оценочный пробег")
                                     .foregroundStyle(AppTheme.ink)
                                 Spacer()
                                 if valuesReady {
@@ -1103,6 +1110,7 @@ private struct GsmOdometerField: View {
 private struct GsmDailyMileageScreen: View {
     let store: GsmReportStore
     let month: String
+    let periodLabel: String
     let days: Range<Int>
     @Binding var entries: [GsmReportDayMileage]
     @State private var selected: GsmReportDayMileage?
@@ -1139,7 +1147,11 @@ private struct GsmDailyMileageScreen: View {
                             Spacer()
                             VStack(alignment: .trailing, spacing: 2) {
                                 if let km = entry.odometer { Text("Одометр \(String(km)) км") }
-                                if let km = entry.estimatedKm { Text("Оценка \(String(km)) км") }
+                                if let km = entry.estimatedKm {
+                                    Text("Вручную · \(String(km)) км")
+                                } else if let km = entry.automaticEstimatedKm {
+                                    Text("Авторасчёт · \(String(km)) км")
+                                }
                             }
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -1152,13 +1164,15 @@ private struct GsmDailyMileageScreen: View {
                     }
                     .buttonStyle(.plain)
                 }
+            } header: {
+                Text(periodLabel)
             } footer: {
-                Text("Оценочный пробег заменяет автоматическую оценку за этот день.")
+                Text("Оценочный пробег добавляется к пробегу по маршрутам. Авторасчёт берётся из последнего отчёта ГСМ за месяц.")
             }
         }
         .scrollContentBackground(.hidden)
         .background(AppTheme.background.ignoresSafeArea())
-        .navigationTitle("Пробег по дням")
+        .navigationTitle("Оценочный пробег")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $selected) { entry in
             GsmMileageDayEditor(store: store, month: month, entries: $entries, original: entry)
@@ -1184,23 +1198,32 @@ private struct GsmMileageDayEditor: View {
         _entries = entries
         self.original = original
         _odometer = State(initialValue: original.odometer.map(String.init) ?? "")
-        _estimate = State(initialValue: original.estimatedKm.map(String.init) ?? "")
+        _estimate = State(initialValue: (original.estimatedKm ?? original.automaticEstimatedKm).map(String.init) ?? "")
     }
 
     var body: some View {
+        let enteredEstimate = Int(estimate)
+        let usesAutomaticEstimate = original.estimatedKm == nil && enteredEstimate == original.automaticEstimatedKm
         let edited = GsmReportDayMileage(
-            day: original.day, odometer: Int(odometer), estimatedKm: Int(estimate)
+            day: original.day, odometer: Int(odometer), estimatedKm: usesAutomaticEstimate ? nil : enteredEstimate
         )
+        let changed = edited.odometer != original.odometer || edited.estimatedKm != original.estimatedKm
         let invalid = (edited.odometer ?? 0) > Int32.max || (edited.estimatedKm ?? 0) > Int32.max
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 GsmOdometerField(title: "Одометр на конец дня, км", text: $odometer)
-                GsmOdometerField(title: "Оценочный пробег за день, км", text: $estimate)
+                GsmOdometerField(
+                    title: "Оценочный пробег за день, км", text: $estimate,
+                    placeholder: original.automaticEstimatedKm.map { "Авторасчёт · \(String($0)) км" } ?? "Необязательно"
+                )
                 if invalid {
                     Text("Введите значение до 2 147 483 647 км.")
                         .foregroundStyle(AppTheme.dangerTint)
+                } else if original.automaticEstimatedKm != nil {
+                    Text("Ручное значение заменяет авторасчёт. Пустое поле возвращает авторасчёт.")
+                        .foregroundStyle(AppTheme.mutedTint)
                 } else if odometer.isEmpty && estimate.isEmpty {
-                    Text(edited == original ? "Заполните хотя бы одно поле." : "После сохранения дата исчезнет из списка.")
+                    Text(changed ? "После сохранения дата исчезнет из списка." : "Заполните хотя бы одно поле.")
                         .foregroundStyle(AppTheme.mutedTint)
                 }
                 if let errorMessage {
@@ -1222,8 +1245,8 @@ private struct GsmMileageDayEditor: View {
                     Text(isSaving ? "Сохраняем…" : "Сохранить")
                 }
                 .buttonStyle(AppActionButtonStyle())
-                .disabled(invalid || edited == original)
-                .opacity(invalid || edited == original ? 0.5 : 1)
+                .disabled(invalid || !changed)
+                .opacity(invalid || !changed ? 0.5 : 1)
             }
             .padding(20)
             .disabled(isSaving)
