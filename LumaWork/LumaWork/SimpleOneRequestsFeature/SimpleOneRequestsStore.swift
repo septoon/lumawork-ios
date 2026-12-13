@@ -38,6 +38,9 @@ final class SimpleOneRequestsStore {
     private(set) var refreshingDetailRequestIDs: Set<String> = []
 
     private var authKey: String?
+    private var sessionGeneration: UUID?
+    private(set) var archiveOwner: SimpleOneArchiveOwner?
+    @ObservationIgnored private var cacheWrites: [URL: Task<Void, Never>] = [:]
     private var detailedRequestCache: [String: SimpleOneDetailedRequestCacheEntry] = [:]
     @ObservationIgnored private var refreshTask: Task<Void, Error>?
     @ObservationIgnored private var refreshTaskToken: UUID?
@@ -50,9 +53,7 @@ final class SimpleOneRequestsStore {
     ) {
         self.notificationCoordinator = notificationCoordinator
         username = UserDefaults.standard.string(forKey: usernameStorageKey) ?? ""
-        loadArchive()
-        loadDetailedRequestCache()
-        authKey = SimpleOneSessionKeychain.readAuthKey()
+        reconcileStoredAuthorization()
         if automaticallyRefresh, authKey != nil {
             Task {
                 await bootstrapStoredSession()
@@ -60,17 +61,52 @@ final class SimpleOneRequestsStore {
         }
     }
 
-    var isAuthorized: Bool { authKey != nil && authKey == SimpleOneSessionKeychain.readAuthKey() }
+    var isAuthorized: Bool { browserAuthKey != nil }
 
     func reconcileStoredAuthorization() {
-        let stored = SimpleOneSessionKeychain.readAuthKey()
-        guard stored != authKey else { return }
-        authKey = stored
-        if stored == nil { refreshTask?.cancel(); notificationTask?.cancel() }
+        let access = try? SimpleOneProtectedAccess.capture()
+        let owner = access.flatMap { SimpleOneProtectedAccess.archiveOwner(for: $0) }
+        guard sessionGeneration != access?.generation || authKey != access?.authKey || archiveOwner != owner else { return }
+        clearRequestState()
+        authKey = access?.authKey
+        sessionGeneration = access?.generation
+        archiveOwner = owner
+        if owner != nil {
+            loadArchive()
+            loadDetailedRequestCache()
+        }
     }
 
     var browserAuthKey: String? {
-        authKey
+        guard let authKey, sessionGeneration == SimpleOneSessionKeychain.generation,
+              (try? SimpleOneProtectedAccess.capture())?.authKey == authKey else { return nil }
+        return authKey
+    }
+
+    func resolveCurrentUser(authKey: String) async throws -> SimpleOneUser {
+        let access = try SimpleOneProtectedAccess.capture()
+        guard access.authKey == authKey else { throw CancellationError() }
+        if let currentUser, archiveOwner?.simpleOneUserID == currentUser.sysID,
+           archiveOwner == SimpleOneProtectedAccess.archiveOwner(for: access) {
+            return currentUser
+        }
+        let user = try await service.fetchCurrentUser(authKey: authKey)
+        try confirmCurrentUser(user, access: access)
+        return user
+    }
+
+    private func confirmCurrentUser(_ user: SimpleOneUser, access: SimpleOneAccessSnapshot) throws {
+        if archiveOwner != SimpleOneArchiveOwner(ownerID: access.ownerID, simpleOneUserID: user.sysID) {
+            try SimpleOneProtectedAccess.confirmArchiveOwner(userID: user.sysID, access: access)
+            // The credential may already be in use by another request resolving this same identity.
+            // Confirming it should not cancel either request.
+            archiveOwner = SimpleOneProtectedAccess.archiveOwner(for: access)
+            loadArchive()
+            loadDetailedRequestCache()
+        }
+        try SimpleOneProtectedAccess.validate(access)
+        currentUser = user
+        NotificationCenter.default.post(name: .simpleOneSessionChanged, object: nil)
     }
 
     var needsInitialSnapshot: Bool {
@@ -90,6 +126,11 @@ final class SimpleOneRequestsStore {
             return
         }
 
+        if isAuthorized {
+            signOut()
+            guard let next = try? SimpleOneProtectedAccess.loginAttempt() else { return }
+            attempt = next
+        }
         isSigningIn = true
         isLoading = true
         errorMessage = nil
@@ -102,20 +143,13 @@ final class SimpleOneRequestsStore {
         do {
             let authKey = try await service.login(username: trimmedUsername, password: trimmedPassword)
             try SimpleOneProtectedAccess.validateLoginAttempt(attempt)
+            let fetchedUser = try await service.fetchCurrentUser(authKey: authKey)
+            try SimpleOneProtectedAccess.validateLoginAttempt(attempt)
             try SimpleOneSessionKeychain.saveAuthKey(authKey)
             attempt = try SimpleOneProtectedAccess.loginAttempt()
             UserDefaults.standard.set(trimmedUsername, forKey: usernameStorageKey)
-            self.authKey = authKey
-            let previousUserID = currentUser?.sysID
-            let fetchedUser = try await service.fetchCurrentUser(authKey: authKey)
-            try SimpleOneProtectedAccess.validateLoginAttempt(attempt)
-            if let previousUserID, !previousUserID.isEmpty, previousUserID != fetchedUser.sysID {
-                activeRequests = []
-                activeRequestsRevision &+= 1
-                lastUpdatedAt = nil
-                detailedRequestCache = [:]
-            }
-            currentUser = fetchedUser
+            reconcileStoredAuthorization()
+            try confirmCurrentUser(fetchedUser, access: SimpleOneProtectedAccess.capture())
             try await refreshRequests(authKey: authKey)
             try SimpleOneProtectedAccess.validateLoginAttempt(attempt)
             notice = "SimpleOne подключен."
@@ -129,7 +163,7 @@ final class SimpleOneRequestsStore {
     }
 
     func refresh(showsNetworkBanner: Bool = true) async {
-        guard let authKey else {
+        guard let authKey = browserAuthKey else {
             errorMessage = SimpleOneServiceError.missingCredentials.errorDescription
             return
         }
@@ -139,6 +173,7 @@ final class SimpleOneRequestsStore {
             return
         }
 
+        guard let access = try? SimpleOneProtectedAccess.capture() else { return }
         isLoading = true
         errorMessage = nil
         notice = nil
@@ -146,9 +181,7 @@ final class SimpleOneRequestsStore {
         refreshTaskToken = token
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            if currentUser == nil {
-                currentUser = try await service.fetchCurrentUser(authKey: authKey)
-            }
+            _ = try await resolveCurrentUser(authKey: authKey)
             try await refreshRequests(authKey: authKey)
         }
         refreshTask = task
@@ -165,9 +198,11 @@ final class SimpleOneRequestsStore {
         } catch is CancellationError {
             notice = nil
         } catch SimpleOneServiceError.unauthorized {
+            guard (try? SimpleOneProtectedAccess.capture()) == access else { return }
             signOut(clearUsername: false)
             errorMessage = SimpleOneServiceError.unauthorized.errorDescription
         } catch {
+            guard (try? SimpleOneProtectedAccess.capture()) == access else { return }
             errorMessage = appUserFacingErrorMessage(
                 error,
                 showsNetworkBanner: showsNetworkBanner
@@ -176,26 +211,35 @@ final class SimpleOneRequestsStore {
     }
 
     func signOut(clearUsername: Bool = false) {
+        clearRequestState()
+        authKey = nil
+        sessionGeneration = nil
+        archiveOwner = nil
+        SimpleOneSessionKeychain.deleteAuthKey()
+        if clearUsername {
+            username = ""
+            UserDefaults.standard.removeObject(forKey: usernameStorageKey)
+        }
+    }
+
+    private func clearRequestState() {
         refreshTask?.cancel()
         refreshTask = nil
         refreshTaskToken = nil
         notificationTask?.cancel()
         notificationTask = nil
-        for task in detailedRequestTasks.values {
-            task.cancel()
-        }
+        for task in detailedRequestTasks.values { task.cancel() }
         detailedRequestTasks = [:]
-        if !refreshingDetailRequestIDs.isEmpty {
-            refreshingDetailRequestIDs = []
-            activeRequestsRevision &+= 1
-        }
+        for task in cacheWrites.values { task.cancel() }
+        cacheWrites = [:]
+        currentUser = nil
+        activeRequests = []
+        closedRequests = []
+        refreshingDetailRequestIDs = []
+        detailedRequestCache = [:]
+        lastUpdatedAt = nil
+        activeRequestsRevision &+= 1
         isLoading = false
-        SimpleOneSessionKeychain.deleteAuthKey()
-        authKey = nil
-        if clearUsername {
-            username = ""
-            UserDefaults.standard.removeObject(forKey: usernameStorageKey)
-        }
     }
 
     func fetchRequest(terminalID: String) async throws -> SimpleOneRequestRecord? {
@@ -215,18 +259,21 @@ final class SimpleOneRequestsStore {
     }
 
     func fetchRequests(terminalID: String, includeDetails: Bool) async throws -> [SimpleOneRequestRecord] {
-        guard let authKey else {
+        guard let authKey = browserAuthKey else {
             throw SimpleOneServiceError.missingCredentials
         }
+        let access = try SimpleOneProtectedAccess.capture()
 
         do {
-            return try await service.fetchRequests(
+            let result = try await service.fetchRequests(
                 terminalID: terminalID,
                 authKey: authKey,
                 includeDetails: includeDetails
             )
+            try SimpleOneProtectedAccess.validate(access)
+            return result
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         }
     }
@@ -234,24 +281,25 @@ final class SimpleOneRequestsStore {
     func fetchClosedRequestsForCurrentUser(
         onProgress: @escaping @Sendable (Int) -> Void = { _ in }
     ) async throws -> [SimpleOneRequestRecord] {
-        guard let authKey else {
+        guard let authKey = browserAuthKey else {
             throw SimpleOneServiceError.missingCredentials
         }
+        let access = try SimpleOneProtectedAccess.capture()
 
         do {
-            if currentUser == nil {
-                currentUser = try await service.fetchCurrentUser(authKey: authKey)
-            }
+            _ = try await resolveCurrentUser(authKey: authKey)
             guard let currentUser, !currentUser.sysID.isEmpty else {
                 throw SimpleOneServiceError.invalidResponse
             }
-            return try await service.fetchClosedRequests(
+            let result = try await service.fetchClosedRequests(
                 userID: currentUser.sysID,
                 authKey: authKey,
                 onProgress: onProgress
             )
+            try SimpleOneProtectedAccess.validate(access)
+            return result
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         }
     }
@@ -260,69 +308,72 @@ final class SimpleOneRequestsStore {
         page: Int,
         perPage: Int
     ) async throws -> SimpleOnePagedRequestRecords {
-        guard let authKey else {
+        guard let authKey = browserAuthKey else {
             throw SimpleOneServiceError.missingCredentials
         }
+        let access = try SimpleOneProtectedAccess.capture()
 
         do {
-            if currentUser == nil {
-                currentUser = try await service.fetchCurrentUser(authKey: authKey)
-            }
+            _ = try await resolveCurrentUser(authKey: authKey)
             guard let currentUser, !currentUser.sysID.isEmpty else {
                 throw SimpleOneServiceError.invalidResponse
             }
-            return try await service.fetchClosedRequestsPage(
+            let result = try await service.fetchClosedRequestsPage(
                 userID: currentUser.sysID,
                 authKey: authKey,
                 page: page,
                 perPage: perPage
             )
+            try SimpleOneProtectedAccess.validate(access)
+            return result
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         }
     }
 
     func exportClosedRequestsXLSXForCurrentUser() async throws -> SimpleOneExportedFile {
-        guard let authKey else {
+        guard let authKey = browserAuthKey else {
             throw SimpleOneServiceError.missingCredentials
         }
+        let access = try SimpleOneProtectedAccess.capture()
 
         do {
-            if currentUser == nil {
-                currentUser = try await service.fetchCurrentUser(authKey: authKey)
-            }
+            _ = try await resolveCurrentUser(authKey: authKey)
             guard let currentUser, !currentUser.sysID.isEmpty else {
                 throw SimpleOneServiceError.invalidResponse
             }
-            return try await service.exportClosedRequestsXLSX(
+            let result = try await service.exportClosedRequestsXLSX(
                 userID: currentUser.sysID,
                 authKey: authKey
             )
+            try SimpleOneProtectedAccess.validate(access)
+            return result
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         }
     }
 
     func exportTimeReportXLSXForCurrentUser() async throws -> SimpleOneExportedFile {
-        guard let authKey else {
+        guard let authKey = browserAuthKey else {
             throw SimpleOneServiceError.missingCredentials
         }
+        let access = try SimpleOneProtectedAccess.capture()
 
         do {
-            if currentUser == nil {
-                currentUser = try await service.fetchCurrentUser(authKey: authKey)
-            }
+            _ = try await resolveCurrentUser(authKey: authKey)
             guard let currentUser, !currentUser.sysID.isEmpty else {
                 throw SimpleOneServiceError.invalidResponse
             }
-            return try await service.exportTimeReportXLSX(
+            let result = try await service.exportTimeReportXLSX(
                 userID: currentUser.sysID,
                 authKey: authKey
             )
+            try SimpleOneProtectedAccess.validate(access)
+            return result
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         }
     }
@@ -330,17 +381,20 @@ final class SimpleOneRequestsStore {
     func fetchTimeReportEntries(
         onProgress: @escaping @Sendable (Int) -> Void = { _ in }
     ) async throws -> [TimeReportEntry] {
-        guard let authKey else {
+        guard let authKey = browserAuthKey else {
             throw SimpleOneServiceError.missingCredentials
         }
+        let access = try SimpleOneProtectedAccess.capture()
 
         do {
-            return try await service.fetchTimeReportEntries(
+            let result = try await service.fetchTimeReportEntries(
                 authKey: authKey,
                 onProgress: onProgress
             )
+            try SimpleOneProtectedAccess.validate(access)
+            return result
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         }
     }
@@ -349,15 +403,17 @@ final class SimpleOneRequestsStore {
         region: CoordinationRegion,
         includesDetails: Bool = true
     ) async throws -> [SimpleOneRequestRecord] {
-        guard let authKey else {
+        guard let authKey = browserAuthKey else {
             throw SimpleOneServiceError.missingCredentials
         }
+        let access = try SimpleOneProtectedAccess.capture()
 
         do {
             let listedRequests = try await service.fetchCoordinationRequests(
                 region: region,
                 authKey: authKey
             )
+            try SimpleOneProtectedAccess.validate(access)
             guard includesDetails else {
                 return listedRequests.map { record in
                     guard let cached = detailedRequestCache[record.id],
@@ -367,7 +423,7 @@ final class SimpleOneRequestsStore {
             }
             return try await hydrateRequestDetails(listedRequests, authKey: authKey, allowsPartialResults: true)
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         }
     }
@@ -378,33 +434,39 @@ final class SimpleOneRequestsStore {
         perPage: Int,
         newestFirst: Bool = false
     ) async throws -> SimpleOnePagedRequestRecords {
-        guard let authKey else { throw SimpleOneServiceError.missingCredentials }
+        guard let authKey = browserAuthKey else { throw SimpleOneServiceError.missingCredentials }
+        let access = try SimpleOneProtectedAccess.capture()
         do {
-            return try await service.fetchGroupClosedRequestsPage(
+            let result = try await service.fetchGroupClosedRequestsPage(
                 region: region,
                 authKey: authKey,
                 page: page,
                 perPage: perPage,
                 newestFirst: newestFirst
             )
+            try SimpleOneProtectedAccess.validate(access)
+            return result
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         }
     }
 
     func fetchTerminalHistory(terminalID: String) async throws -> [SimpleOneRequestRecord] {
-        guard let authKey else { throw SimpleOneServiceError.missingCredentials }
+        guard let authKey = browserAuthKey else { throw SimpleOneServiceError.missingCredentials }
+        let access = try SimpleOneProtectedAccess.capture()
         do {
-            return try await service.fetchTerminalHistory(terminalID: terminalID, authKey: authKey)
+            let result = try await service.fetchTerminalHistory(terminalID: terminalID, authKey: authKey)
+            try SimpleOneProtectedAccess.validate(access)
+            return result
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         }
     }
 
     func fetchCoordinationDetails(_ records: [SimpleOneRequestRecord]) async throws -> [SimpleOneRequestRecord] {
-        guard let authKey else { throw SimpleOneServiceError.missingCredentials }
+        guard let authKey = browserAuthKey else { throw SimpleOneServiceError.missingCredentials }
         return try await hydrateRequestDetails(records, authKey: authKey, allowsPartialResults: true)
     }
 
@@ -419,14 +481,13 @@ final class SimpleOneRequestsStore {
     }
 
     func fetchReturnEquipmentRequestsForCurrentUser() async throws -> [SimpleOneRequestRecord] {
-        guard let authKey else {
+        guard let authKey = browserAuthKey else {
             throw SimpleOneServiceError.missingCredentials
         }
+        let access = try SimpleOneProtectedAccess.capture()
 
         do {
-            if currentUser == nil {
-                currentUser = try await service.fetchCurrentUser(authKey: authKey)
-            }
+            _ = try await resolveCurrentUser(authKey: authKey)
             guard let currentUser, !currentUser.sysID.isEmpty else {
                 throw SimpleOneServiceError.invalidResponse
             }
@@ -434,9 +495,10 @@ final class SimpleOneRequestsStore {
                 userID: currentUser.sysID,
                 authKey: authKey
             )
+            try SimpleOneProtectedAccess.validate(access)
             return try await hydrateRequestDetails(listedRequests, authKey: authKey, allowsPartialResults: true)
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         }
     }
@@ -448,7 +510,7 @@ final class SimpleOneRequestsStore {
         allowsCachedFallback: Bool = true,
         persistsCache: Bool = true
     ) async throws -> SimpleOneRequestRecord {
-        guard let authKey else {
+        guard let authKey = browserAuthKey else {
             throw SimpleOneServiceError.missingCredentials
         }
 
@@ -457,7 +519,8 @@ final class SimpleOneRequestsStore {
             return preservingAssignedUserID(in: cached.record, fallback: record)
         }
 
-        let taskKey = "\(record.id)|\(record.sysUpdatedAt ?? "")"
+        let access = try SimpleOneProtectedAccess.capture()
+        let taskKey = "\(access.generation)|\(record.id)|\(record.sysUpdatedAt ?? "")"
         if let existingTask = detailedRequestTasks[taskKey] {
             return try await existingTask.value
         }
@@ -472,7 +535,7 @@ final class SimpleOneRequestsStore {
 
         do {
             let detailedRecord = try await detailTask.value
-            guard self.authKey == authKey else { throw CancellationError() }
+            try SimpleOneProtectedAccess.validate(access)
             if updatesActiveRequests {
                 activeRequests = activeRequests.map { existingRecord in
                     existingRecord.id == detailedRecord.id ? detailedRecord : existingRecord
@@ -487,13 +550,14 @@ final class SimpleOneRequestsStore {
             if persistsCache { saveDetailedRequestCache() }
             return detailedRecord
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch {
+            try SimpleOneProtectedAccess.validate(access)
             if allowsCachedFallback, let cached {
                 return preservingAssignedUserID(in: cached.record, fallback: record)
             }
@@ -502,12 +566,14 @@ final class SimpleOneRequestsStore {
     }
 
     func issueEquipment(_ record: SimpleOneRequestRecord) async throws -> SimpleOneRequestRecord {
-        guard let authKey else {
+        guard let authKey = browserAuthKey else {
             throw SimpleOneServiceError.missingCredentials
         }
 
+        let access = try SimpleOneProtectedAccess.capture()
         do {
             let updatedRecord = try await service.issueEquipment(record: record, authKey: authKey)
+            try SimpleOneProtectedAccess.validate(access)
             activeRequests = activeRequests.map { existingRecord in
                 existingRecord.id == updatedRecord.id ? updatedRecord : existingRecord
             }
@@ -521,7 +587,7 @@ final class SimpleOneRequestsStore {
             saveDetailedRequestCache()
             return updatedRecord
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         }
     }
@@ -534,12 +600,15 @@ final class SimpleOneRequestsStore {
         guard let currentUser, !currentUser.sysID.isEmpty else {
             throw SimpleOneServiceError.invalidResponse
         }
+        let access = try SimpleOneProtectedAccess.capture()
+        guard access.authKey == authKey else { throw CancellationError() }
         let previousRequests = activeRequests
         let isInitialSnapshot = lastUpdatedAt == nil
         let listedRequests = try await service.fetchActiveRequests(
             userID: currentUser.sysID,
             authKey: authKey
         )
+        try SimpleOneProtectedAccess.validate(access)
         pruneExpiredDetailedRequestCache()
 
         var initiallyVisibleRequests: [SimpleOneRequestRecord] = []
@@ -565,10 +634,8 @@ final class SimpleOneRequestsStore {
         lastUpdatedAt = Date()
         saveArchive()
 
-        let refreshedRequests = try await hydrateActiveRequestDetailsProgressively(
-            requestsRequiringDetails,
-            authKey: authKey
-        )
+        let refreshedRequests = try await hydrateActiveRequestDetailsProgressively(requestsRequiringDetails, access: access)
+        try SimpleOneProtectedAccess.validate(access)
         saveArchive()
         RequestNotificationsBackgroundRefresh.schedule()
         scheduleNotificationProcessing(
@@ -581,7 +648,7 @@ final class SimpleOneRequestsStore {
 
     private func hydrateActiveRequestDetailsProgressively(
         _ records: [SimpleOneRequestRecord],
-        authKey: String
+        access: SimpleOneAccessSnapshot
     ) async throws -> [SimpleOneRequestRecord] {
         guard !records.isEmpty else {
             refreshingDetailRequestIDs = []
@@ -589,7 +656,7 @@ final class SimpleOneRequestsStore {
         }
 
         defer {
-            if !refreshingDetailRequestIDs.isEmpty {
+            if sessionGeneration == access.generation, !refreshingDetailRequestIDs.isEmpty {
                 refreshingDetailRequestIDs = []
                 activeRequestsRevision &+= 1
             }
@@ -625,8 +692,7 @@ final class SimpleOneRequestsStore {
             }
 
             while let record = try await group.next() {
-                guard self.authKey == authKey else { throw CancellationError() }
-                try Task.checkCancellation()
+                try SimpleOneProtectedAccess.validate(access)
 
                 if let index = activeRequests.firstIndex(where: { $0.id == record.id }) {
                     activeRequests[index] = record
@@ -649,6 +715,8 @@ final class SimpleOneRequestsStore {
         authKey: String,
         allowsPartialResults: Bool = false
     ) async throws -> [SimpleOneRequestRecord] {
+        let access = try SimpleOneProtectedAccess.capture()
+        guard access.authKey == authKey else { throw CancellationError() }
         pruneExpiredDetailedRequestCache()
 
         var recordsByID: [String: SimpleOneRequestRecord] = [:]
@@ -701,8 +769,7 @@ final class SimpleOneRequestsStore {
                 }
                 return result
             }
-            guard self.authKey == authKey else { throw CancellationError() }
-            try Task.checkCancellation()
+            try SimpleOneProtectedAccess.validate(access)
             for record in hydratedRecords {
                 recordsByID[record.id] = record
             }
@@ -760,8 +827,10 @@ final class SimpleOneRequestsStore {
     }
 
     private func loadArchive() {
-        guard let data = try? Data(contentsOf: Self.archiveFileURL()),
-              let snapshot = try? JSONDecoder().decode(SimpleOneActiveArchiveSnapshot.self, from: data) else {
+        guard let owner = archiveOwner,
+              let data = try? Data(contentsOf: Self.cacheFileURL("active", owner: owner)),
+              let snapshot = try? JSONDecoder().decode(SimpleOneActiveArchiveSnapshot.self, from: data),
+              snapshot.currentUser?.sysID == owner.simpleOneUserID else {
             return
         }
         currentUser = snapshot.currentUser
@@ -772,7 +841,8 @@ final class SimpleOneRequestsStore {
     }
 
     private func loadDetailedRequestCache() {
-        guard let data = try? Data(contentsOf: Self.detailedRequestCacheFileURL()),
+        guard let owner = archiveOwner,
+              let data = try? Data(contentsOf: Self.cacheFileURL("details", owner: owner)),
               let snapshot = try? JSONDecoder().decode(SimpleOneDetailedRequestCacheSnapshot.self, from: data) else {
             return
         }
@@ -781,22 +851,7 @@ final class SimpleOneRequestsStore {
     }
 
     private func saveDetailedRequestCache() {
-        let snapshot = SimpleOneDetailedRequestCacheSnapshot(entries: detailedRequestCache)
-        let url = Self.detailedRequestCacheFileURL()
-
-        Task.detached(priority: .utility) {
-            let logger = Logger(subsystem: "LumaWork", category: "SimpleOneRequestsStore")
-            do {
-                let data = try JSONEncoder().encode(snapshot)
-                try FileManager.default.createDirectory(
-                    at: url.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-                try data.write(to: url, options: [.atomic])
-            } catch {
-                logger.error("SimpleOne details cache save failed: category=\(NetworkDiagnostics.errorCategory(error), privacy: .public)")
-            }
-        }
+        saveCache(SimpleOneDetailedRequestCacheSnapshot(entries: detailedRequestCache), name: "details")
     }
 
     private func pruneExpiredDetailedRequestCache() {
@@ -839,42 +894,32 @@ final class SimpleOneRequestsStore {
     }
 
     private func saveArchive() {
-        let snapshot = SimpleOneArchiveSnapshot(
-            currentUser: currentUser,
-            activeRequests: activeRequests,
-            closedRequests: [],
-            updatedAt: lastUpdatedAt
-        )
-        let url = Self.archiveFileURL()
+        saveCache(SimpleOneActiveArchiveSnapshot(
+            currentUser: currentUser, activeRequests: activeRequests, updatedAt: lastUpdatedAt
+        ), name: "active")
+    }
 
-        Task.detached(priority: .utility) {
-            let logger = Logger(subsystem: "LumaWork", category: "SimpleOneRequestsStore")
+    private func saveCache<T: Encodable & Sendable>(_ snapshot: T, name: String) {
+        guard let owner = archiveOwner, let access = try? SimpleOneProtectedAccess.capture(),
+              SimpleOneProtectedAccess.archiveOwner(for: access) == owner else { return }
+        let url = Self.cacheFileURL(name, owner: owner)
+        cacheWrites[url]?.cancel()
+        cacheWrites[url] = Task(priority: .utility) {
             do {
-                let data = try JSONEncoder().encode(snapshot)
-                try FileManager.default.createDirectory(
-                    at: url.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
+                let data = try await Task.detached(priority: .utility) { try JSONEncoder().encode(snapshot) }.value
+                try SimpleOneProtectedAccess.validate(access)
+                guard archiveOwner == owner else { return }
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try data.write(to: url, options: [.atomic])
+            } catch is CancellationError {
             } catch {
-                logger.error("SimpleOne archive save failed: category=\(NetworkDiagnostics.errorCategory(error), privacy: .public)")
+                Logger(subsystem: "LumaWork", category: "SimpleOneRequestsStore")
+                    .error("SimpleOne cache save failed: category=\(NetworkDiagnostics.errorCategory(error), privacy: .public)")
             }
         }
     }
 
-    nonisolated private static func archiveFileURL() -> URL {
-        let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return baseURL
-            .appendingPathComponent("LumaWork", isDirectory: true)
-            .appendingPathComponent("simpleone-archive.json", isDirectory: false)
-    }
-
-    nonisolated private static func detailedRequestCacheFileURL() -> URL {
-        let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return baseURL
-            .appendingPathComponent("LumaWork", isDirectory: true)
-            .appendingPathComponent("simpleone-request-details-cache.json", isDirectory: false)
+    nonisolated private static func cacheFileURL(_ name: String, owner: SimpleOneArchiveOwner) -> URL {
+        owner.directory.appendingPathComponent("\(name).json")
     }
 }

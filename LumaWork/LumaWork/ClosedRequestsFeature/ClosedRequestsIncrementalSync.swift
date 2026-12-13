@@ -630,35 +630,26 @@ nonisolated extension SimpleOneRequestsService {
 @MainActor
 extension SimpleOneRequestsStore {
     func closedSyncUserID() async throws -> String {
-        guard let authKey = browserAuthKey else {
-            throw SimpleOneServiceError.missingCredentials
-        }
+        guard let authKey = browserAuthKey else { throw SimpleOneServiceError.missingCredentials }
+        let access = try SimpleOneProtectedAccess.capture()
         do {
-            if currentUser == nil {
-                currentUser = try await service.fetchCurrentUser(authKey: authKey)
-            }
-            guard let userID = currentUser?.sysID, !userID.isEmpty else {
-                throw SimpleOneServiceError.invalidResponse
-            }
-            return userID
+            return try await resolveCurrentUser(authKey: authKey).sysID
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         }
     }
 
     func fetchClosedSyncHead(scope: ClosedRequestsSyncScope) async throws -> (userID: String, cursor: ClosedRequestsSyncCursor?) {
+        let access = try SimpleOneProtectedAccess.capture()
         let userID = try await closedSyncUserID()
-        guard let authKey = browserAuthKey else {
-            throw SimpleOneServiceError.missingCredentials
-        }
+        try SimpleOneProtectedAccess.validate(access)
         do {
-            return (
-                userID,
-                try await service.fetchClosedSyncHead(userID: userID, authKey: authKey, scope: scope)
-            )
+            let cursor = try await service.fetchClosedSyncHead(userID: userID, authKey: access.authKey, scope: scope)
+            try SimpleOneProtectedAccess.validate(access)
+            return (userID, cursor)
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         }
     }
@@ -669,21 +660,22 @@ extension SimpleOneRequestsStore {
         knownVersionsBySysID: [String: String],
         onProgress: @escaping @Sendable (SimpleOneClosedSyncProgress) async throws -> Void = { _ in }
     ) async throws -> SimpleOneClosedSyncBatch {
+        let access = try SimpleOneProtectedAccess.capture()
         let userID = try await closedSyncUserID()
-        guard let authKey = browserAuthKey else {
-            throw SimpleOneServiceError.missingCredentials
-        }
+        try SimpleOneProtectedAccess.validate(access)
         do {
-            return try await service.fetchClosedSyncChanges(
+            let result = try await service.fetchClosedSyncChanges(
                 userID: userID,
-                authKey: authKey,
+                authKey: access.authKey,
                 scope: scope,
                 since: watermark,
                 knownVersionsBySysID: knownVersionsBySysID,
                 onProgress: onProgress
             )
+            try SimpleOneProtectedAccess.validate(access)
+            return result
         } catch SimpleOneServiceError.unauthorized {
-            signOut(clearUsername: false)
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
             throw SimpleOneServiceError.unauthorized
         }
     }

@@ -260,10 +260,11 @@ extension ClosedRequestsScreen {
     }
 
     func exportClosedRequests() {
+        guard store.hasArchiveAccess else { return }
         do {
             let data = try XLSXArchiveExporter.makeClosedRequestsWorkbook(records: store.records)
             exportFileName = "Инженер-requests-\(Self.exportDateFormatter.string(from: Date())).xlsx"
-            exportDocument = XLSXExportDocument(data: data)
+            exportDocument = XLSXExportDocument(data: data, accessLease: store.exportLease)
             isSpreadsheetExporterPresented = true
         } catch {
             store.errorMessage = appUserFacingErrorMessage(error)

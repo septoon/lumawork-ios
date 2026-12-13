@@ -235,19 +235,47 @@ final class ClientPersonalCommentsStore {
     @ObservationIgnored private var savedDuringRefresh: [String: ClientPersonalComment] = [:]
     @ObservationIgnored private var persistTask: Task<Void, Never>?
 
+    private var archiveAccess: SimpleOneAccessSnapshot?
+    private var archiveOwner: SimpleOneArchiveOwner?
+
     init(api: ClientPersonalCommentsAPI) {
         self.api = api
+    }
+
+    func reconcileArchiveAccess() {
+        let access = try? SimpleOneProtectedAccess.capture()
+        let owner = access.flatMap { SimpleOneProtectedAccess.archiveOwner(for: $0) }
+        guard archiveAccess != access || archiveOwner != owner else { return }
+        refreshTask?.cancel()
+        refreshTask = nil
+        persistTask?.cancel()
+        persistTask = nil
+        archiveAccess = access
+        archiveOwner = owner
+        isSyncing = false
+        errorMessage = nil
+        lastRefreshedAt = nil
+        savedDuringRefresh = [:]
+        commentsByKey = [:]
         load()
+        rebuildIndex()
+    }
+
+    private func validateArchive(_ access: SimpleOneAccessSnapshot, owner: SimpleOneArchiveOwner) throws {
+        try SimpleOneProtectedAccess.validate(access)
+        guard archiveOwner == owner else { throw SimpleOneAccessDenied() }
     }
 
     func comment(forTIN rawTIN: String, address: String = "", terminalID: String = "") -> ClientPersonalComment? {
-        guard let id = matchingIndex.selectedID(tin: rawTIN, address: address, terminalID: terminalID) else {
+        guard let archiveAccess, (try? SimpleOneProtectedAccess.capture()) == archiveAccess,
+              let id = matchingIndex.selectedID(tin: rawTIN, address: address, terminalID: terminalID) else {
             return nil
         }
         return commentsByKey[id]
     }
 
     func refresh(force: Bool = false) async {
+        guard let archiveAccess, let archiveOwner else { return }
         if !force,
            let lastRefreshedAt,
            Date().timeIntervalSince(lastRefreshedAt) < refreshInterval {
@@ -266,11 +294,14 @@ final class ClientPersonalCommentsStore {
         }
         refreshTask = task
         defer {
-            refreshTask = nil
-            isSyncing = false
+            if self.archiveAccess == archiveAccess, self.archiveOwner == archiveOwner {
+                refreshTask = nil
+                isSyncing = false
+            }
         }
         do {
             let comments = try await task.value
+            try validateArchive(archiveAccess, owner: archiveOwner)
             var merged: [String: ClientPersonalComment] = [:]
             for comment in comments {
                 merged[comment.id] = comment
@@ -287,15 +318,20 @@ final class ClientPersonalCommentsStore {
             persist()
             lastRefreshedAt = Date()
         } catch {
-            errorMessage = appUserFacingErrorMessage(error)
+            if (try? validateArchive(archiveAccess, owner: archiveOwner)) != nil {
+                errorMessage = appUserFacingErrorMessage(error)
+            }
         }
     }
 
-    func save(_ draft: ClientPersonalCommentDraft) async throws {
+    func save(_ draft: ClientPersonalCommentDraft, access: SimpleOneAccessSnapshot) async throws {
+        guard let archiveOwner else { throw SimpleOneAccessDenied() }
+        try validateArchive(access, owner: archiveOwner)
         guard !Self.normalizedTIN(draft.tin).isEmpty else {
             throw AppServiceError.message("Укажите ИНН из 10 или 12 цифр.")
         }
         let serverComment = try await api.saveComment(draft)
+        try validateArchive(access, owner: archiveOwner)
         saveRevision &+= 1
         savedDuringRefresh[serverComment.id] = serverComment
         if let sourceID = draft.sourceCommentID,
@@ -321,8 +357,7 @@ final class ClientPersonalCommentsStore {
     }
 
     private func load() {
-        guard let data = (try? Data(contentsOf: Self.storeURL))
-            ?? (try? Data(contentsOf: Self.legacyStoreURL)),
+        guard let archiveOwner, let data = try? Data(contentsOf: Self.storeURL(owner: archiveOwner)),
               let snapshot = try? JSONDecoder().decode([ClientPersonalComment].self, from: data) else {
             return
         }
@@ -350,37 +385,26 @@ final class ClientPersonalCommentsStore {
     }
 
     private func persist() {
+        guard let archiveAccess, let archiveOwner else { return }
         let comments = Array(commentsByKey.values)
-        let previous = persistTask
-        persistTask = Task.detached(priority: .utility) {
-            await previous?.value
+        let url = Self.storeURL(owner: archiveOwner)
+        persistTask?.cancel()
+        persistTask = Task(priority: .utility) {
             do {
-                try FileManager.default.createDirectory(
-                    at: Self.storeURL.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-                let data = try JSONEncoder().encode(comments)
-                try data.write(to: Self.storeURL, options: [.atomic])
+                let data = try await Task.detached(priority: .utility) { try JSONEncoder().encode(comments) }.value
+                try validateArchive(archiveAccess, owner: archiveOwner)
+                try FileManager.default.createDirectory(at: archiveOwner.directory, withIntermediateDirectories: true)
+                try data.write(to: url, options: [.atomic])
+            } catch is CancellationError {
+            } catch is SimpleOneAccessDenied {
             } catch {
                 assertionFailure("Client comments save failed: category=\(NetworkDiagnostics.errorCategory(error))")
             }
         }
     }
 
-    nonisolated private static var storeURL: URL {
-        let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return baseURL
-            .appendingPathComponent("LumaWork", isDirectory: true)
-            .appendingPathComponent("client-personal-comments-v2.json")
-    }
-
-    nonisolated private static var legacyStoreURL: URL {
-        let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return baseURL
-            .appendingPathComponent("LumaWork", isDirectory: true)
-            .appendingPathComponent("client-personal-comments-v1.json")
+    nonisolated private static func storeURL(owner: SimpleOneArchiveOwner) -> URL {
+        owner.directory.appendingPathComponent("client-personal-comments.json")
     }
 }
 
@@ -452,33 +476,31 @@ struct ClientPersonalCommentDraft: Codable, Identifiable, Hashable {
 
 enum ClientPersonalCommentDraftStore {
     static func load() -> ClientPersonalCommentDraft? {
-        guard let data = try? Data(contentsOf: storeURL) else { return nil }
+        guard let access = try? SimpleOneProtectedAccess.capture(),
+              let url = storeURL(access: access), let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(ClientPersonalCommentDraft.self, from: data)
     }
 
-    static func save(_ draft: ClientPersonalCommentDraft) {
+    static func save(_ draft: ClientPersonalCommentDraft, access: SimpleOneAccessSnapshot) {
+        guard let url = storeURL(access: access) else { return }
         do {
-            try FileManager.default.createDirectory(
-                at: storeURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(draft)
-            try data.write(to: storeURL, options: [.atomic])
+            try data.write(to: url, options: [.atomic])
         } catch {
             assertionFailure("Client comment draft save failed: category=\(NetworkDiagnostics.errorCategory(error))")
         }
     }
 
-    static func clear() {
-        try? FileManager.default.removeItem(at: storeURL)
+    static func clear(access: SimpleOneAccessSnapshot) {
+        guard let url = storeURL(access: access) else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 
-    private static var storeURL: URL {
-        let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return baseURL
-            .appendingPathComponent("LumaWork", isDirectory: true)
-            .appendingPathComponent("client-personal-comment-draft-v1.json")
+    private static func storeURL(access: SimpleOneAccessSnapshot) -> URL? {
+        guard (try? SimpleOneProtectedAccess.validate(access)) != nil,
+              let owner = SimpleOneProtectedAccess.archiveOwner(for: access) else { return nil }
+        return owner.directory.appendingPathComponent("client-personal-comment-draft.json")
     }
 }
 
@@ -488,6 +510,7 @@ struct ClientPersonalCommentEditor: View {
     let terminalOptions: [ClientPersonalCommentTerminalOption]
     let currentTarget: ClientPersonalCommentTarget?
     let currentTerminalID: String
+    let onDraftChange: (ClientPersonalCommentDraft) -> Void
     let onSave: (ClientPersonalCommentDraft) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -500,6 +523,7 @@ struct ClientPersonalCommentEditor: View {
         terminalOptions: [ClientPersonalCommentTerminalOption],
         currentTarget: ClientPersonalCommentTarget?,
         currentTerminalID: String,
+        onDraftChange: @escaping (ClientPersonalCommentDraft) -> Void,
         onSave: @escaping (ClientPersonalCommentDraft) -> Void
     ) {
         self.initialDraft = initialDraft
@@ -507,6 +531,7 @@ struct ClientPersonalCommentEditor: View {
         self.terminalOptions = terminalOptions
         self.currentTarget = currentTarget
         self.currentTerminalID = currentTerminalID
+        self.onDraftChange = onDraftChange
         self.onSave = onSave
         _draft = State(initialValue: initialDraft)
     }
@@ -635,7 +660,7 @@ struct ClientPersonalCommentEditor: View {
                 }
             }
             .onChange(of: draft) { _, newValue in
-                ClientPersonalCommentDraftStore.save(newValue)
+                onDraftChange(newValue)
             }
         }
     }

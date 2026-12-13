@@ -8,12 +8,26 @@ import UIKit
 @MainActor
 @Observable
 final class ClosedRequestsStore {
-    private let legacyStorageKey = "closed-requests-snapshot"
     private let merchantTINRepairStorageKey = "closed-requests-merchant-tin-repair-v2"
 
     @ObservationIgnored var workStatistics: WorkStatisticsSyncCoordinator?
     private var isRefreshingVerifiedArchive = false
-    var snapshot: ClosedRequestsSnapshot?
+    private(set) var exportLease = SimpleOneAccessLease()
+    private var storedSnapshot: ClosedRequestsSnapshot?
+    private var archiveAccess: SimpleOneAccessSnapshot?
+    private var archiveOwner: SimpleOneArchiveOwner?
+    @ObservationIgnored private var snapshotLoad: Task<Void, Never>?
+    private(set) var archiveSessionRevision: UInt64 = 0
+
+    var hasArchiveAccess: Bool {
+        guard let archiveAccess, archiveOwner != nil else { return false }
+        return (try? SimpleOneProtectedAccess.capture()) == archiveAccess
+    }
+
+    private(set) var snapshot: ClosedRequestsSnapshot? {
+        get { hasArchiveAccess ? storedSnapshot : nil }
+        set { storedSnapshot = newValue }
+    }
     var isImporting = false
     var isLoadingSnapshot = false
     var isDeleting = false
@@ -30,10 +44,33 @@ final class ClosedRequestsStore {
     @ObservationIgnored private var closedSyncPendingChanges: [SimpleOneClosedSyncChange] = []
     @ObservationIgnored private var closedSyncCheckpointAt: Date?
 
-    init() {
-        Task {
-            await loadSnapshot()
+    func reconcileArchiveAccess() {
+        let access = try? SimpleOneProtectedAccess.capture()
+        let owner = access.flatMap { SimpleOneProtectedAccess.archiveOwner(for: $0) }
+        guard archiveAccess != access || archiveOwner != owner else { return }
+        cancelClosedRequestsSync()
+        exportLease.revoke()
+        exportLease = SimpleOneAccessLease()
+        snapshotLoad?.cancel()
+        archiveAccess = access
+        archiveOwner = owner
+        snapshot = nil
+        recordsRevision &+= 1
+        archiveSessionRevision &+= 1
+        isImporting = false
+        isDeleting = false
+        errorMessage = nil
+        notice = nil
+        isLoadingSnapshot = owner != nil
+        if let owner {
+            let revision = archiveSessionRevision
+            snapshotLoad = Task { await loadSnapshot(owner: owner, revision: revision) }
         }
+    }
+
+    func validateArchiveSession(_ revision: UInt64) throws {
+        guard revision == archiveSessionRevision, hasArchiveAccess else { throw SimpleOneAccessDenied() }
+        try Task.checkCancellation()
     }
 
     var records: [ClosedRequestRecord] {
@@ -42,22 +79,23 @@ final class ClosedRequestsStore {
 
     /// Read the archive shown by the Closed tab without constructing a store or
     /// starting a sync. Unowned legacy archives must be refreshed in the app.
-    nonisolated static func voiceSnapshot(for userID: String) -> (records: [ClosedRequestRecord], updatedAt: Date)? {
-        guard !userID.isEmpty,
-              let data = try? Data(contentsOf: snapshotFileURL()),
-              let snapshot = try? JSONDecoder().decode(ClosedRequestsSnapshot.self, from: data),
-              snapshot.syncState?.userID == userID else { return nil }
+    static func voiceSnapshot(for userID: String) -> (records: [ClosedRequestRecord], updatedAt: Date)? {
+        guard let access = try? SimpleOneProtectedAccess.capture(),
+              let owner = SimpleOneProtectedAccess.archiveOwner(for: access), owner.simpleOneUserID == userID,
+              let snapshot = try? loadSnapshotFromDisk(owner: owner) else { return nil }
         let updatedAt = [snapshot.importedAt, snapshot.syncState?.lastNarrowSuccessAt, snapshot.syncState?.lastWideSuccessAt]
             .compactMap { $0 }.max() ?? snapshot.importedAt
         return (snapshot.records, updatedAt)
     }
 
     var needsMerchantTINRepair: Bool {
-        snapshot != nil && !UserDefaults.standard.bool(forKey: merchantTINRepairStorageKey)
+        guard let owner = archiveOwner, snapshot != nil else { return false }
+        return !UserDefaults.standard.bool(forKey: merchantTINRepairStorageKey + "-" + owner.storageID)
     }
 
     func markMerchantTINRepairCompleted() {
-        UserDefaults.standard.set(true, forKey: merchantTINRepairStorageKey)
+        guard let owner = archiveOwner, hasArchiveAccess else { return }
+        UserDefaults.standard.set(true, forKey: merchantTINRepairStorageKey + "-" + owner.storageID)
     }
 
     nonisolated static func deletionDateRange(in records: [ClosedRequestRecord]) -> ClosedRange<Date>? {
@@ -80,7 +118,7 @@ final class ClosedRequestsStore {
 
     @discardableResult
     func deleteAllRecords() async -> Int {
-        guard !isDeleting, !isImporting, !isLoadingSnapshot, !isSynchronizingClosedRequests else { return 0 }
+        guard hasArchiveAccess, !isDeleting, !isImporting, !isLoadingSnapshot, !isSynchronizingClosedRequests else { return 0 }
 
         let deletedCount = records.count
         return await replaceSnapshotAfterDeletion(
@@ -121,77 +159,56 @@ final class ClosedRequestsStore {
     }
 
     func routeTemplateRecords(for dayKey: String, warehouseAddress: String = RouteSettings.officeAddress) async -> [ClosedRequestRecord] {
+        let revision = archiveSessionRevision
         let records = records
-        return await Task.detached(priority: .userInitiated) {
+        let result = await Task.detached(priority: .userInitiated) {
             Self.routeTemplateRecords(
                 from: records,
                 dayKey: dayKey,
                 warehouseAddress: warehouseAddress
             )
         }.value
+        return (try? validateArchiveSession(revision)) != nil ? result : []
     }
 
-    func importSpreadsheet(from url: URL) async {
-        guard !isDeleting, !isImporting, !isLoadingSnapshot, !isSynchronizingClosedRequests else { return }
-        closedSyncGeneration &+= 1
-        isImporting = true
-        errorMessage = nil
-        notice = nil
-
-        let didAccess = url.startAccessingSecurityScopedResource()
-        let existingSnapshot = snapshot
-        defer {
-            if didAccess {
-                url.stopAccessingSecurityScopedResource()
-            }
-            isImporting = false
-        }
-
-        do {
-            let merged = try await Task.detached(priority: .userInitiated) {
-                let data = try Data(contentsOf: url)
-                let parsed = try XLSXRequestsParser.parse(
-                    data: data,
-                    fileName: url.lastPathComponent.isEmpty ? "Заявки.xlsx" : url.lastPathComponent
-                )
-                let merged = Self.mergeSnapshot(existing: existingSnapshot, incoming: parsed)
-                try Self.saveSnapshotToDisk(merged.snapshot)
-                return merged
-            }.value
-
-            snapshot = merged.snapshot
-            recordsRevision &+= 1
-            notice = merged.notice
-        } catch {
-            errorMessage = appUserFacingErrorMessage(error)
+    func importSpreadsheet(from url: URL, sessionRevision: UInt64) async {
+        await importSpreadsheet(sessionRevision: sessionRevision) {
+            let didAccess = url.startAccessingSecurityScopedResource()
+            defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+            return try XLSXRequestsParser.parse(
+                data: Data(contentsOf: url),
+                fileName: url.lastPathComponent.isEmpty ? "Заявки.xlsx" : url.lastPathComponent
+            )
         }
     }
 
-    func importSpreadsheet(data: Data, fileName: String) async {
-        guard !isDeleting, !isImporting, !isLoadingSnapshot, !isSynchronizingClosedRequests else { return }
+    private func importSpreadsheet(
+        sessionRevision: UInt64,
+        parse: @escaping @Sendable () throws -> ClosedRequestsSnapshot
+    ) async {
+        guard (try? validateArchiveSession(sessionRevision)) != nil,
+              !isDeleting, !isImporting, !isLoadingSnapshot, !isSynchronizingClosedRequests else { return }
         closedSyncGeneration &+= 1
+        let generation = closedSyncGeneration
         isImporting = true
         errorMessage = nil
         notice = nil
-
         let existingSnapshot = snapshot
-        defer {
-            isImporting = false
-        }
+        defer { if generation == closedSyncGeneration { isImporting = false } }
 
         do {
-            let merged = try await Task.detached(priority: .userInitiated) {
-                let parsed = try XLSXRequestsParser.parse(data: data, fileName: fileName)
-                let merged = Self.mergeSnapshot(existing: existingSnapshot, incoming: parsed)
-                try Self.saveSnapshotToDisk(merged.snapshot)
-                return merged
+            let prepared = try await Task.detached(priority: .userInitiated) {
+                let merged = try Self.mergeSnapshot(existing: existingSnapshot, incoming: parse())
+                return (merged, try JSONEncoder().encode(merged.snapshot))
             }.value
-
-            snapshot = merged.snapshot
+            try validateArchiveSession(sessionRevision)
+            guard generation == closedSyncGeneration else { return }
+            try saveSnapshotDataToDisk(prepared.1)
+            snapshot = prepared.0.snapshot
             recordsRevision &+= 1
-            notice = merged.notice
+            notice = prepared.0.notice
         } catch {
-            errorMessage = appUserFacingErrorMessage(error)
+            if generation == closedSyncGeneration { errorMessage = appUserFacingErrorMessage(error) }
         }
     }
 
@@ -204,7 +221,8 @@ final class ClosedRequestsStore {
         userID: String,
         scope: ClosedRequestsSyncScope
     ) -> ClosedRequestsSyncContext? {
-        guard snapshot != nil,
+        guard let snapshot,
+              (snapshot.syncState?.userID ?? "").isEmpty || snapshot.syncState?.userID == userID,
               !userID.isEmpty,
               !isDeleting,
               !isImporting,
@@ -215,8 +233,8 @@ final class ClosedRequestsStore {
 
         closedSyncGeneration &+= 1
         isSynchronizingClosedRequests = true
-        let state = snapshot?.syncState
-        let storedRequestNumbers = Set(snapshot?.records.map(\.requestNumber) ?? [])
+        let state = snapshot.syncState
+        let storedRequestNumbers = Set(snapshot.records.map(\.requestNumber))
         let unclassifiedMissingRecords: [ClosedRequestsSyncCursor] = state?.recordsBySysID.compactMap { sysID, metadata in
             guard !storedRequestNumbers.contains(metadata.requestNumber),
                   metadata.excludedFromArchive != true else {
@@ -504,7 +522,7 @@ final class ClosedRequestsStore {
             }
             // Validate the generation before committing; an old detached preparation
             // must never overwrite a newer import or an authorization change.
-            try Self.saveSnapshotDataToDisk(data)
+            try saveSnapshotDataToDisk(data)
             snapshot = application.snapshot
             if application.recordsChanged {
                 recordsRevision &+= 1
@@ -529,6 +547,8 @@ final class ClosedRequestsStore {
               !isDeleting, !isImporting else { return }
         let access = try SimpleOneProtectedAccess.capture()
         let userID = try await simpleOneStore.closedSyncUserID()
+        reconcileArchiveAccess()
+        try await waitForClosedRequestsSyncAvailability()
         try Task.checkCancellation()
         try SimpleOneProtectedAccess.validate(access)
         workStatistics?.synchronizeAccess(sourceUserID: userID)
@@ -556,6 +576,7 @@ final class ClosedRequestsStore {
         try Task.checkCancellation()
         let access = try SimpleOneProtectedAccess.capture()
         let userID = try await simpleOneStore.closedSyncUserID()
+        reconcileArchiveAccess()
         try SimpleOneProtectedAccess.validate(access)
         workStatistics?.synchronizeAccess(sourceUserID: userID)
         if forceBaseline || needsVerifiedClosedArchiveBaseline(userID: userID) {
@@ -568,10 +589,12 @@ final class ClosedRequestsStore {
             try workStatistics?.markSourcePassDirty()
             let file = try await simpleOneStore.exportClosedRequestsXLSXForCurrentUser()
             try SimpleOneProtectedAccess.validate(access)
+            try await waitForClosedRequestsSyncAvailability()
+            try SimpleOneProtectedAccess.validate(access)
             let existing = snapshot
             let generation = closedSyncGeneration
             isImporting = true
-            defer { isImporting = false }
+            defer { if generation == closedSyncGeneration { isImporting = false } }
             let prepared = try await Task.detached(priority: .utility) {
                 let parsed = try XLSXRequestsParser.parse(data: file.data, fileName: file.fileName)
                 let merged = Self.mergeSnapshot(existing: existing, incoming: parsed)
@@ -580,7 +603,7 @@ final class ClosedRequestsStore {
             try Task.checkCancellation()
             try SimpleOneProtectedAccess.validate(access)
             guard generation == closedSyncGeneration else { throw CancellationError() }
-            try Self.saveSnapshotDataToDisk(prepared.2)
+            try saveSnapshotDataToDisk(prepared.2)
             snapshot = prepared.1; recordsRevision &+= 1
             await setClosedRequestsSyncBaseline(userID: userID, narrow: narrow.cursor, wide: wide.cursor)
             try SimpleOneProtectedAccess.validate(access)
@@ -620,7 +643,7 @@ final class ClosedRequestsStore {
                 try JSONEncoder().encode(snapshot)
             }.value
             guard generation == closedSyncGeneration else { return }
-            try Self.saveSnapshotDataToDisk(data)
+            try saveSnapshotDataToDisk(data)
             self.snapshot = snapshot
         } catch {
             errorMessage = appUserFacingErrorMessage(error)
@@ -636,21 +659,15 @@ final class ClosedRequestsStore {
         return now.timeIntervalSince(lastSuccess) >= 60
     }
 
-    private func loadSnapshot() async {
-        guard !isImporting, !isDeleting else { return }
-        isLoadingSnapshot = true
-        defer { isLoadingSnapshot = false }
-        let legacyStorageKey = self.legacyStorageKey
-
+    private func loadSnapshot(owner: SimpleOneArchiveOwner, revision: UInt64) async {
+        defer { if revision == archiveSessionRevision { isLoadingSnapshot = false } }
         do {
-            snapshot = try await Task.detached(priority: .utility) {
-                try Self.loadSnapshotFromDiskOrLegacy(legacyStorageKey: legacyStorageKey)
-            }.value
-            if snapshot != nil {
-                recordsRevision &+= 1
-            }
+            let loaded = try await Task.detached(priority: .utility) { try Self.loadSnapshotFromDisk(owner: owner) }.value
+            try validateArchiveSession(revision)
+            snapshot = loaded
+            recordsRevision &+= 1
         } catch {
-            errorMessage = appUserFacingErrorMessage(error)
+            if revision == archiveSessionRevision { errorMessage = appUserFacingErrorMessage(error) }
         }
     }
 
@@ -659,25 +676,29 @@ final class ClosedRequestsStore {
         deletedCount: Int,
         notice successNotice: String
     ) async -> Int {
+        let revision = archiveSessionRevision
         isDeleting = true
         errorMessage = nil
         notice = nil
-        let legacyStorageKey = self.legacyStorageKey
-        defer { isDeleting = false }
+        defer { if revision == archiveSessionRevision { isDeleting = false } }
 
         do {
-            try await Task.detached(priority: .userInitiated) {
-                try Self.replaceStoredSnapshot(
-                    with: updatedSnapshot,
-                    legacyStorageKey: legacyStorageKey
-                )
+            let data = try await Task.detached(priority: .userInitiated) {
+                try updatedSnapshot.map { try JSONEncoder().encode($0) }
             }.value
+            try validateArchiveSession(revision)
+            if let data {
+                try saveSnapshotDataToDisk(data)
+            } else if let owner = archiveOwner {
+                let url = Self.snapshotFileURL(owner: owner)
+                if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            }
             snapshot = updatedSnapshot
             recordsRevision &+= 1
             notice = successNotice
             return deletedCount
         } catch {
-            errorMessage = appUserFacingErrorMessage(error)
+            if revision == archiveSessionRevision { errorMessage = appUserFacingErrorMessage(error) }
             return 0
         }
     }
@@ -697,6 +718,9 @@ final class ClosedRequestsStore {
         _ batch: SimpleOneClosedSyncBatch,
         existingSnapshot: ClosedRequestsSnapshot
     ) throws -> ClosedRequestsSyncApplication {
+        if let source = existingSnapshot.syncState?.userID, !source.isEmpty, source != batch.userID {
+            throw CancellationError()
+        }
         var recordsByNumber: [String: ClosedRequestRecord] = [:]
         for record in existingSnapshot.records {
             recordsByNumber[record.requestNumber] = record
@@ -1208,61 +1232,27 @@ final class ClosedRequestsStore {
             .first { dayKey(from: $0) == targetDayKey }
     }
 
-    nonisolated private static func loadSnapshotFromDiskOrLegacy(legacyStorageKey: String) throws -> ClosedRequestsSnapshot? {
-        let fileURL = snapshotFileURL()
-        let decoder = JSONDecoder()
-
-        if let data = try? Data(contentsOf: fileURL),
-           let snapshot = try? decoder.decode(ClosedRequestsSnapshot.self, from: data) {
-            return ClosedRequestsSnapshot(
-                fileName: snapshot.fileName,
-                importedAt: snapshot.importedAt,
-                records: sortRecords(snapshot.records.map(normalizedStoredRecord(_:))),
-                syncState: snapshot.syncState
-            )
+    // The previous global JSON and UserDefaults value remain in place for recovery.
+    // Its syncState only identifies the latest sync, so none of its rows can be attributed automatically.
+    nonisolated private static func loadSnapshotFromDisk(owner: SimpleOneArchiveOwner) throws -> ClosedRequestsSnapshot? {
+        let url = snapshotFileURL(owner: owner)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let snapshot = try JSONDecoder().decode(ClosedRequestsSnapshot.self, from: Data(contentsOf: url))
+        if let sourceUserID = snapshot.syncState?.userID, !sourceUserID.isEmpty, sourceUserID != owner.simpleOneUserID {
+            throw SimpleOneAccessDenied()
         }
-
-        guard let legacyData = UserDefaults.standard.data(forKey: legacyStorageKey),
-              let legacySnapshot = try? decoder.decode(ClosedRequestsSnapshot.self, from: legacyData) else {
-            return nil
-        }
-
-        let normalizedSnapshot = ClosedRequestsSnapshot(
-            fileName: legacySnapshot.fileName,
-            importedAt: legacySnapshot.importedAt,
-            records: sortRecords(legacySnapshot.records.map(normalizedStoredRecord(_:))),
-            syncState: legacySnapshot.syncState
+        return ClosedRequestsSnapshot(
+            fileName: snapshot.fileName, importedAt: snapshot.importedAt,
+            records: sortRecords(snapshot.records.map(normalizedStoredRecord(_:))), syncState: snapshot.syncState
         )
-        try saveSnapshotToDisk(normalizedSnapshot)
-        UserDefaults.standard.removeObject(forKey: legacyStorageKey)
-        return normalizedSnapshot
     }
 
-    nonisolated private static func saveSnapshotToDisk(_ snapshot: ClosedRequestsSnapshot) throws {
-        try saveSnapshotDataToDisk(JSONEncoder().encode(snapshot))
-    }
-
-    nonisolated private static func saveSnapshotDataToDisk(_ data: Data) throws {
-        let fileURL = snapshotFileURL()
-        let directoryURL = fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true, attributes: nil)
+    private func saveSnapshotDataToDisk(_ data: Data) throws {
+        try validateArchiveSession(archiveSessionRevision)
+        guard let owner = archiveOwner else { throw SimpleOneAccessDenied() }
+        let fileURL = Self.snapshotFileURL(owner: owner)
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: fileURL, options: [.atomic])
-    }
-
-    nonisolated private static func replaceStoredSnapshot(
-        with snapshot: ClosedRequestsSnapshot?,
-        legacyStorageKey: String
-    ) throws {
-        if let snapshot {
-            try saveSnapshotToDisk(snapshot)
-            UserDefaults.standard.removeObject(forKey: legacyStorageKey)
-        } else {
-            UserDefaults.standard.removeObject(forKey: legacyStorageKey)
-            let fileURL = snapshotFileURL()
-            if FileManager.default.fileExists(atPath: fileURL.path) {
-                try FileManager.default.removeItem(at: fileURL)
-            }
-        }
     }
 
     nonisolated private static func normalizedStoredRecord(_ record: ClosedRequestRecord) -> ClosedRequestRecord {
@@ -1341,12 +1331,8 @@ final class ClosedRequestsStore {
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
     }
 
-    nonisolated private static func snapshotFileURL() -> URL {
-        let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return baseURL
-            .appendingPathComponent("LumaWork", isDirectory: true)
-            .appendingPathComponent("closed-requests-snapshot.json", isDirectory: false)
+    nonisolated private static func snapshotFileURL(owner: SimpleOneArchiveOwner) -> URL {
+        owner.directory.appendingPathComponent("closed.json")
     }
 
     nonisolated private static func inclusiveDayBounds(

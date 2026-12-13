@@ -29,6 +29,7 @@ struct FuelSummaryMonth: Hashable {
     var isCompensationClosed: Bool
     var compensationStatusLabel: String
     var adjustments: [FuelRecord]
+    var hasFuelNorm: Bool = true
 }
 
 struct FuelSummaryTotals: Hashable {
@@ -51,6 +52,7 @@ struct FuelSummaryTotals: Hashable {
     var diffLabel: String = ""
     var adjustedFuelDiff: Double = 0
     var adjustedDiffLabel: String = ""
+    var hasFuelNorm = true
 }
 
 struct FuelSummary: Hashable {
@@ -58,6 +60,11 @@ struct FuelSummary: Hashable {
     var totals = FuelSummaryTotals()
     var explanation = ""
     var hasData = false
+}
+
+struct FuelRecordsSnapshot: Codable {
+    var records: [FuelRecord]
+    var effectiveFuelRates: [String: Double]
 }
 
 struct FuelService {
@@ -74,14 +81,21 @@ struct FuelService {
     var receiptAPI: FuelReceiptAPI { FuelReceiptAPI(config: config, authToken: authToken) }
 
     func fetchRecords() async throws -> [FuelRecord] {
+        try await fetchOverview().records
+    }
+
+    func fetchOverview() async throws -> FuelRecordsSnapshot {
         guard let authToken, let url = v2URL(path: "/api/v2/fuel") else {
             throw AppServiceError.message("Требуется авторизация.")
         }
         let response = try await client.request(url, authToken: authToken)
-        guard let rawRecords = dictionaryValue(response.json)?["records"] as? [Any] else {
+        let payload = dictionaryValue(response.json)
+        guard let rawRecords = payload?["records"] as? [Any] else {
             throw AppServiceError.message("Ответ сервера должен содержать records.")
         }
-        return rawRecords.map(normalizeRecord)
+        let rates = (payload?["effectiveFuelRates"] as? [String: Double] ?? [:])
+            .filter { $0.value.isFinite && $0.value > 0 }
+        return FuelRecordsSnapshot(records: rawRecords.map(normalizeRecord), effectiveFuelRates: rates)
     }
 
     func fetchFuelTypes() async throws -> [String] {
@@ -317,6 +331,7 @@ final class FuelStore {
     private var persistedMonthlyMileageComments: [String: String] = [:]
 
     var records: [FuelRecord] = []
+    private(set) var effectiveFuelRates: [String: Double] = [:]
     var availableFuelTypes: [String] = []
     var lastUpdatedAt: Date?
     var isLoading = false
@@ -336,7 +351,11 @@ final class FuelStore {
         receiptStore = FuelReceiptStore(api: service.receiptAPI, ownerID: cacheID)
         cacheKey = AppOfflineSnapshotStore.scopedKey("fuel", userID: cacheID)
         fuelTypesCacheKey = AppOfflineSnapshotStore.scopedKey("fuel-types", userID: cacheID)
-        if let snapshot = AppOfflineSnapshotStore.load([FuelRecord].self, key: cacheKey) {
+        if let snapshot = AppOfflineSnapshotStore.load(FuelRecordsSnapshot.self, key: cacheKey) {
+            records = snapshot.value.records
+            effectiveFuelRates = snapshot.value.effectiveFuelRates
+            lastUpdatedAt = snapshot.updatedAt
+        } else if let snapshot = AppOfflineSnapshotStore.load([FuelRecord].self, key: cacheKey) {
             records = snapshot.value
             lastUpdatedAt = snapshot.updatedAt
         }
@@ -377,10 +396,11 @@ final class FuelStore {
 
         do {
             errorMessage = nil
-            async let recordsResult = service.fetchRecords()
+            async let recordsResult = service.fetchOverview()
             async let fuelTypesResult = service.fetchFuelTypes()
             let (loadedRecords, loadedFuelTypes) = try await (recordsResult, fuelTypesResult)
-            records = loadedRecords
+            records = loadedRecords.records
+            effectiveFuelRates = loadedRecords.effectiveFuelRates
             availableFuelTypes = loadedFuelTypes
             AppOfflineSnapshotStore.save(availableFuelTypes, key: fuelTypesCacheKey)
             persistedMonthlyMileageComments = [:]
@@ -396,7 +416,7 @@ final class FuelStore {
                 applyMonthlyMileageLocally(mileage)
             }
             lastUpdatedAt = Date()
-            AppOfflineSnapshotStore.save(records, key: cacheKey)
+            AppOfflineSnapshotStore.save(FuelRecordsSnapshot(records: records, effectiveFuelRates: effectiveFuelRates), key: cacheKey)
             hasLoaded = true
 
             let pendingMileage = Array(pendingMonthlyMileage.values)
@@ -458,7 +478,7 @@ final class FuelStore {
     func syncMonthlyMileage(_ mileage: RouteMonthlyMileage) async {
         pendingMonthlyMileage[mileage.monthKey] = mileage
         applyMonthlyMileageLocally(mileage)
-        AppOfflineSnapshotStore.save(records, key: cacheKey)
+        AppOfflineSnapshotStore.save(FuelRecordsSnapshot(records: records, effectiveFuelRates: effectiveFuelRates), key: cacheKey)
 
         guard hasLoaded, !Task.isCancelled else { return }
         await persistMonthlyMileage(mileage)
@@ -510,7 +530,7 @@ final class FuelStore {
                 pendingMonthlyMileage.removeValue(forKey: mileage.monthKey)
             }
             lastUpdatedAt = Date()
-            AppOfflineSnapshotStore.save(records, key: cacheKey)
+            AppOfflineSnapshotStore.save(FuelRecordsSnapshot(records: records, effectiveFuelRates: effectiveFuelRates), key: cacheKey)
         } catch is CancellationError {
             return
         } catch let error as URLError where error.code == .cancelled {

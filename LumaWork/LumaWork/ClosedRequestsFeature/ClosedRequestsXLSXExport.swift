@@ -8,9 +8,11 @@ struct XLSXExportDocument: FileDocument {
     }
 
     var data: Data
+    private var accessLease: SimpleOneAccessLease?
 
-    init(data: Data = Data()) {
+    init(data: Data = Data(), accessLease: SimpleOneAccessLease? = nil) {
         self.data = data
+        self.accessLease = accessLease
     }
 
     init(configuration: ReadConfiguration) throws {
@@ -18,7 +20,8 @@ struct XLSXExportDocument: FileDocument {
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
+        try accessLease?.check()
+        return FileWrapper(regularFileWithContents: data)
     }
 }
 

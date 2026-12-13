@@ -126,6 +126,7 @@ struct ClosedSyncTests {
             ("unchanged history uses list pages without per-record HTTP", unchangedHistory),
             ("a cancelled screen waiter does not cancel the shared store sync", sharedTask),
             ("authorization revocation cannot publish old in-flight results", revokedAuthorization),
+            ("a batch for B cannot merge into 1000 owned rows from A", differentArchiveOwner),
             ("an older XLSX import invalidates overwritten content versions", importedVersions),
             ("a server page-size cap cannot truncate history", cappedPages),
             ("historical polling resumes from the recent cursor instead of restarting the archive", seededWideCursor),
@@ -191,7 +192,7 @@ struct ClosedSyncTests {
         try expect(context.watermark == nil, "Full reconciliation must still scan all rows")
         try expect(context.knownVersionsBySysID == ["present": "2026-11-03 12:00:00"], "Present owned records should skip unchanged details; deleted records must be recovered")
         let other = SyncStoreHarness(snapshot: store.snapshot!)
-        try expect(other.beginClosedRequestsSync(userID: "other", scope: .narrow)!.knownVersionsBySysID.isEmpty, "Another user's metadata was reused")
+        try expect(other.beginClosedRequestsSync(userID: "other", scope: .narrow) == nil, "Another user's metadata was reused")
         var legacy = store.snapshot!; legacy.syncState?.hasVerifiedReconciliationVersions = nil
         try expect(SyncStoreHarness(snapshot: legacy).beginClosedRequestsSync(userID: "user", scope: .narrow)!.knownVersionsBySysID.isEmpty, "Legacy manual-import metadata cannot vouch for imported content")
     }
@@ -262,6 +263,25 @@ struct ClosedSyncTests {
         _ = try? await task.value
         try expect(store.snapshot?.records.isEmpty == true, "Revoked in-flight data reached the archive")
         try expect(!store.isSynchronizingClosedRequests, "Revocation left a stale loading state")
+    }
+
+    @MainActor static func differentArchiveOwner() async throws {
+        let rows = (1...1000).map { index in
+            XLSXRequestsParser.record(fromExportRow: [
+                "Номер заявки": "REQ-\(index)", "Статус": "closed", "Заказчик": "A"
+            ])!
+        }
+        let state = ClosedRequestsSyncState(userID: "A", narrowWatermark: nil, wideWatermark: nil,
+            wideConditionRevision: nil, lastNarrowSuccessAt: nil, lastWideSuccessAt: nil,
+            isWideBaselineTrusted: false, requiresNarrowFullReconciliation: false, recordsBySysID: [:])
+        let existing = ClosedRequestsSnapshot(fileName: "A", importedAt: Date(), records: rows, syncState: state)
+        let record = XLSXRequestsParser.record(fromExportRow: ["Номер заявки": "REQ-1", "Статус": "closed", "Заказчик": "B"])!
+        let cursor = ClosedRequestsSyncCursor(updatedAt: "2026-11-06 00:00:00", sysID: "B-1")
+        let change = SimpleOneClosedSyncChange(sysID: "B-1", requestNumber: "REQ-1", cursor: cursor, record: record, excludedFromArchive: false)
+        let batch = SimpleOneClosedSyncBatch(userID: "B", scope: .wide, changes: [change], watermark: cursor, totalCount: 1)
+        let merged = try? SyncStoreHarness.apply(batch, to: existing)
+        try expect(merged == nil, "B's overlapping request was merged into A's archive")
+        try expect(existing.records.count == 1000 && existing.records.allSatisfy { $0.customer == "A" }, "A's source changed")
     }
 
     @MainActor static func importedVersions() async throws {

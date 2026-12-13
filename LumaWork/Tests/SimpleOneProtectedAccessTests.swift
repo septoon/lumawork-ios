@@ -58,6 +58,11 @@ final class ProtectedAccessURLProtocol: URLProtocol, @unchecked Sendable {
         precondition(SimpleOneSessionKeychain.key == "so")
         SimpleOneSessionKeychain.key = "new-so"
         denied { try SimpleOneProtectedAccess.validate(snapshot) }
+        // A new login can receive the same credential. An older response must still fail.
+        SimpleOneSessionKeychain.key = "so"
+        SimpleOneSessionKeychain.generation = UUID()
+        denied { try SimpleOneProtectedAccess.validate(snapshot) }
+        SimpleOneSessionKeychain.key = "new-so"
         let lease = SimpleOneAccessLease()
         try lease.check()
         lease.revoke()
@@ -80,6 +85,26 @@ final class ProtectedAccessURLProtocol: URLProtocol, @unchecked Sendable {
             preconditionFailure("Late response returned after SO logout")
         } catch { precondition(error is SimpleOneAccessDenied) }
         precondition(ProtectedAccessURLProtocol.calls == 1)
-        print("Protected access: 13 checks passed")
+        SimpleOneSessionKeychain.key = "identity-A"
+        let ownerA = try SimpleOneProtectedAccess.capture()
+        try SimpleOneProtectedAccess.confirmArchiveOwner(userID: "A", access: ownerA)
+        let pairUA = SimpleOneProtectedAccess.archiveOwner(for: ownerA)
+        precondition(pairUA?.simpleOneUserID == "A")
+        LumaWorkSessionKeychain.session = AppSession(token: "other", user: AppUser(id: "other"))
+        let otherOwner = try SimpleOneProtectedAccess.capture()
+        precondition(SimpleOneProtectedAccess.archiveOwner(for: otherOwner) == nil)
+        try SimpleOneProtectedAccess.confirmArchiveOwner(userID: "A", access: otherOwner)
+        let pairVA = SimpleOneProtectedAccess.archiveOwner(for: otherOwner)
+        precondition(pairVA?.storageID != pairUA?.storageID)
+        LumaWorkSessionKeychain.session = AppSession(token: "app", user: AppUser(id: "owner"))
+        SimpleOneSessionKeychain.key = "identity-B"
+        let ownerB = try SimpleOneProtectedAccess.capture()
+        precondition(SimpleOneProtectedAccess.archiveOwner(for: ownerB) == nil)
+        try SimpleOneProtectedAccess.confirmArchiveOwner(userID: "B", access: ownerB)
+        let pairUB = SimpleOneProtectedAccess.archiveOwner(for: ownerB)
+        precondition(pairUB?.storageID != pairUA?.storageID)
+        SimpleOneProtectedAccess.clearArchiveOwner()
+        precondition(SimpleOneProtectedAccess.archiveOwner(for: ownerB) == nil)
+        print("Protected access: 20 checks passed")
     }
 }

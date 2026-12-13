@@ -1,12 +1,9 @@
 import Foundation
 
 enum FuelSummaryCalculator {
-    static let fuelConsumptionRate = 9.4
-    static let fuelConsumptionRateIncrease = 0.07
     static let approximateFuelPrice = 76.0
-    static let rateIncreaseDates = Set(["2025-12-31", "2026-01-31", "2026-02-28", "2026-03-31"])
 
-    static func build(records: [FuelRecord]) -> FuelSummary {
+    static func build(records: [FuelRecord], effectiveFuelRates: [String: Double] = [:]) -> FuelSummary {
         let fuelOnlyRecords = records.filter { $0.recordType == .fuel }
         let adjustmentRecords = records.filter { $0.recordType == .adjustment }
 
@@ -20,7 +17,7 @@ enum FuelSummaryCalculator {
             let month = monthInfo(for: item.date)
             let monthKey = month?.key ?? "unknown"
             let label = month?.label ?? "Без даты"
-            let rate = item.fuelConsumptionRate ?? fuelRate(for: item.date)
+            let rate = effectiveFuelRates[monthKey] ?? 0
             let fuelNorm = (item.mileage ?? 0) > 0 ? ((item.mileage ?? 0) * rate) / 100 : 0
             let existing = monthlyMap[monthKey] ?? (label, 0, 0, 0, 0)
             monthlyMap[monthKey] = (
@@ -60,7 +57,9 @@ enum FuelSummaryCalculator {
             let effectiveDebtDeductionAmount = debtAdjustments.reduce(0) { $0 + debtDeductionAmountValue(for: $1) }
             let effectiveDebtDeductionLiters = debtAdjustments.reduce(0) { $0 + debtDeductionLitersValue(for: $1) }
             let monthCarryover = debtAdjustments.compactMap(\.carryoverDebtRub).last ?? 0
-            let fuelDiff = month.norm - month.liters
+            let rate = effectiveFuelRates[key]
+            let hasFuelNorm = rate != nil || (month.mileage == 0 && month.liters == 0)
+            let fuelDiff = roundedLiters(month.norm - month.liters)
             let compensation = month.mileage * 5
             let effectiveAppliedCompensation = paidCompensation + effectiveDebtDeductionAmount
             let projectedDebtDeductionFromCarryover = effectiveDebtDeductionAmount > 0
@@ -87,8 +86,8 @@ enum FuelSummaryCalculator {
                 fuelNorm: month.norm,
                 fuelCost: month.cost,
                 fuelDiff: fuelDiff,
-                diffLabel: diffLabel(for: fuelDiff),
-                approvedRate: month.mileage > 0 ? (month.norm / month.mileage) * 100 : 0,
+                diffLabel: hasFuelNorm ? diffLabel(for: fuelDiff) : "—",
+                approvedRate: rate ?? 0,
                 compensation: compensation,
                 paidCompensation: paidCompensation,
                 debtDeductionAmount: debtDeductionAmount,
@@ -105,7 +104,8 @@ enum FuelSummaryCalculator {
                 projectedPayout: projectedPayout,
                 isCompensationClosed: effectiveAppliedCompensation >= compensation && compensation > 0,
                 compensationStatusLabel: compensationStatus,
-                adjustments: monthAdjustments
+                adjustments: monthAdjustments,
+                hasFuelNorm: hasFuelNorm
             )
         }
 
@@ -136,11 +136,15 @@ enum FuelSummaryCalculator {
             .filter { $0.adjustmentKind == .compensationPayment }
             .reduce(0) { $0 + ($1.amount ?? 0) }
 
-        let fuelDiff = monthly.reduce(0) { $0 + $1.fuelNorm } - monthly.reduce(0) { $0 + $1.totalLiters }
-        let adjustedFuelDiff = fuelDiff + effectiveDebtDeductionLiters
+        let rawFuelDiff = monthly.reduce(0) { $0 + $1.fuelNorm } - monthly.reduce(0) { $0 + $1.totalLiters }
+        let fuelDiff = roundedLiters(rawFuelDiff)
+        let adjustedFuelDiff = roundedLiters(rawFuelDiff + effectiveDebtDeductionLiters)
+        let hasFuelNorm = monthly.allSatisfy(\.hasFuelNorm)
 
         var explanation = "Расход соответствует норме."
-        if adjustedFuelDiff < 0 {
+        if !hasFuelNorm {
+            explanation = "Норма топлива для периода недоступна."
+        } else if adjustedFuelDiff < 0 {
             explanation = "Перерасход топлива \(AppFormatting.number(abs(adjustedFuelDiff))) л (с учётом вычетов долга)."
         } else if adjustedFuelDiff > 0 {
             explanation = "Остаток по норме \(AppFormatting.number(abs(adjustedFuelDiff))) л (с учётом вычетов долга)."
@@ -165,9 +169,10 @@ enum FuelSummaryCalculator {
                 carryoverDebtLiters: carryover / approximateFuelPrice,
                 netCompensation: monthly.reduce(0) { $0 + $1.compensation } - totalPaidCompensation - effectiveDebtDeductionAmount,
                 fuelDiff: fuelDiff,
-                diffLabel: diffLabel(for: fuelDiff),
+                diffLabel: hasFuelNorm ? diffLabel(for: fuelDiff) : "—",
                 adjustedFuelDiff: adjustedFuelDiff,
-                adjustedDiffLabel: diffLabel(for: adjustedFuelDiff)
+                adjustedDiffLabel: hasFuelNorm ? diffLabel(for: adjustedFuelDiff) : "—",
+                hasFuelNorm: hasFuelNorm
             ),
             explanation: explanation,
             hasData: !monthly.isEmpty || !adjustmentRecords.isEmpty
@@ -194,8 +199,8 @@ enum FuelSummaryCalculator {
         return (key, AppFormatting.monthLabel(key))
     }
 
-    private static func fuelRate(for date: String) -> Double {
-        rateIncreaseDates.contains(normalizedDate(date)) ? fuelConsumptionRate * (1 + fuelConsumptionRateIncrease) : fuelConsumptionRate
+    static func roundedLiters(_ value: Double) -> Double {
+        (value * 10).rounded() / 10
     }
 
     private static func recordMonthKey(for record: FuelRecord) -> String {
@@ -257,14 +262,14 @@ struct FuelProjection: Equatable {
     let years: [String]
     let allRecords: [FuelRecord]
 
-    init(records: [FuelRecord] = []) {
-        summary = FuelSummaryCalculator.build(records: records)
+    init(records: [FuelRecord] = [], effectiveFuelRates: [String: Double] = [:]) {
+        summary = FuelSummaryCalculator.build(records: records, effectiveFuelRates: effectiveFuelRates)
         years = FuelSummaryCalculator.years(from: summary)
         allRecords = records.sorted { $0.date > $1.date }
     }
 
-    static func current(records: [FuelRecord] = []) -> FuelProjection {
-        FuelProjection(records: records.filter(FuelArchivePolicy.isCurrent))
+    static func current(records: [FuelRecord] = [], effectiveFuelRates: [String: Double] = [:]) -> FuelProjection {
+        FuelProjection(records: records.filter(FuelArchivePolicy.isCurrent), effectiveFuelRates: effectiveFuelRates)
     }
 
     func months(for selectedYear: String?) -> [FuelSummaryMonth] {

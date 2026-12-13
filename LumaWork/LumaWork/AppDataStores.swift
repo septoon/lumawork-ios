@@ -146,14 +146,17 @@ final class AppDataStores {
         navigationVisibilityStore = AppNavigationVisibilityStore()
         isHomeInitialLoading = simpleOneStore.needsInitialSnapshot
         protectedIdentity = try? SimpleOneProtectedAccess.capture()
+        closedRequestsStore.reconcileArchiveAccess()
+        clientPersonalCommentsStore.reconcileArchiveAccess()
     }
 
     func synchronizeProtectedAccess() {
         simpleOneStore.reconcileStoredAuthorization()
+        closedRequestsStore.reconcileArchiveAccess()
+        clientPersonalCommentsStore.reconcileArchiveAccess()
         let identity = try? SimpleOneProtectedAccess.capture()
         guard identity != protectedIdentity else { return }
         protectedIdentity = identity
-        closedRequestsStore.cancelClosedRequestsSync()
         workStatistics.clearProtectedState(); leaderboardStore.clearProtectedState(); leaderboardAccess.clearProtectedState()
         Task { await leaderboardAccess.refresh() }
         wikiStore.clearProtectedState(); ftpStore.clearProtectedState(); assistantStore.clearProtectedState()

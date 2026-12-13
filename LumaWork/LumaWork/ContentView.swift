@@ -302,6 +302,7 @@ struct ContentView: View {
                     }
                 }
             )
+            .id(stores.closedRequestsStore.archiveSessionRevision)
         case .coordination:
             CoordinationScreen(
                 simpleOneStore: stores.simpleOneStore,

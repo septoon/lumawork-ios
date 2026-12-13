@@ -173,7 +173,7 @@ extension AppUser {
         guard isAdminRole else { return [] }
         guard let adminPermissions else {
             // Backward compatibility for a Keychain session saved before granular permissions existed.
-            return Set(AdminPermission.allCases)
+            return Set(AdminPermission.allCases.filter { !$0.rawValue.hasPrefix("news.") })
         }
         return Set(adminPermissions.compactMap(AdminPermission.init(rawValue:)))
     }
@@ -753,10 +753,10 @@ final class AppSessionStore {
     func logout() async {
         let token = session?.token
         isLoading = true
+        clearLocalSession()
         if let token {
             try? await api.logout(token: token)
         }
-        clearLocalSession()
         isLoading = false
     }
 

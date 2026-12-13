@@ -122,6 +122,9 @@ struct FuelScreen: View {
         .onChange(of: store.records) { _, newValue in
             updateProjection(for: newValue)
         }
+        .onChange(of: store.effectiveFuelRates) { _, _ in
+            updateProjection(for: store.records)
+        }
         .refreshable {
             await store.load()
             await store.receiptStore.load()
@@ -196,7 +199,7 @@ struct FuelScreen: View {
 
     private var analyticsNavigationSection: some View {
         NavigationLink {
-            FuelAnalyticsScreen(records: store.records)
+            FuelAnalyticsScreen(records: store.records, effectiveFuelRates: store.effectiveFuelRates)
         } label: {
             HStack(spacing: 14) {
                 ZStack {
@@ -446,7 +449,7 @@ struct FuelScreen: View {
                         title: "Пройдено км:",
                         value: "\(AppFormatting.number(month.totalMileage, maximumFractionDigits: 0)) км"
                     )
-                    metricRow(title: "Норма топлива:", value: "\(AppFormatting.number(month.fuelNorm)) л")
+                    metricRow(title: "Норма топлива:", value: month.hasFuelNorm ? "\(AppFormatting.number(FuelSummaryCalculator.roundedLiters(month.fuelNorm))) л" : "—")
                     toggleMetricRow(
                         title: "Заправлено:",
                         value: isRefuelInRub
@@ -761,7 +764,7 @@ struct FuelScreen: View {
     }
 
     private func updateProjection(for records: [FuelRecord]) {
-        projection = FuelProjection.current(records: records)
+        projection = FuelProjection.current(records: records, effectiveFuelRates: store.effectiveFuelRates)
 
         if let expandedMonthKey, !projection.summary.monthly.contains(where: { $0.key == expandedMonthKey }) {
             self.expandedMonthKey = nil
@@ -790,6 +793,7 @@ struct FuelScreen: View {
     }
 
     private var summaryHeadline: String {
+        guard projection.summary.totals.hasFuelNorm else { return "Норма недоступна" }
         let value = projection.summary.totals.adjustedFuelDiff
         if value < 0 {
             return "Перерасход \(AppFormatting.number(abs(value))) л"

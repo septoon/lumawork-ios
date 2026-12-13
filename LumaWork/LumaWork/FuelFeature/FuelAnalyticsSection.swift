@@ -4,11 +4,12 @@ import SwiftUI
 
 struct FuelAnalyticsScreen: View {
     let records: [FuelRecord]
+    let effectiveFuelRates: [String: Double]
 
     @State private var selectedYear: String?
 
     private var projection: FuelProjection {
-        FuelProjection(records: records)
+        FuelProjection(records: records, effectiveFuelRates: effectiveFuelRates)
     }
 
     private var months: [FuelSummaryMonth] {
@@ -509,7 +510,7 @@ struct FuelAnalyticsSection: View {
                 Text(month.totalMileage > 0 ? AppFormatting.number(actual, maximumFractionDigits: 1) : "—")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(month.totalMileage > 0 ? actualTint : FuelUI.muted)
-                Text(AppFormatting.number(month.approvedRate, maximumFractionDigits: 1))
+                Text(month.hasFuelNorm ? AppFormatting.number(month.approvedRate, maximumFractionDigits: 1) : "—")
                     .font(.caption2)
                     .foregroundStyle(FuelUI.muted)
             }
@@ -541,7 +542,8 @@ struct FuelAnalyticsSection: View {
     }
 
     private var consumptionTint: Color {
-        let averageNorm = months.reduce(0) { $0 + $1.approvedRate } / Double(max(months.count, 1))
+        let ratedMonths = months.filter { $0.hasFuelNorm && $0.approvedRate > 0 }
+        let averageNorm = ratedMonths.reduce(0) { $0 + $1.approvedRate } / Double(max(ratedMonths.count, 1))
         return totals.consumption > averageNorm && averageNorm > 0 ? FuelUI.danger : FuelUI.positive
     }
 

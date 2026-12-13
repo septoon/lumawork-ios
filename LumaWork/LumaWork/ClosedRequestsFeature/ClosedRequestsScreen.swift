@@ -33,6 +33,7 @@ struct ClosedRequestsScreen: View {
     @State var clientCommentCurrentTarget: ClientPersonalCommentTarget?
     @State var clientCommentCurrentTerminalID = ""
     @State var currentPage = 1
+    @State var spreadsheetImportSession: UInt64?
     @State var isSpreadsheetImporterPresented = false
     @State var isSpreadsheetExporterPresented = false
     @State var exportDocument = XLSXExportDocument()
@@ -197,12 +198,14 @@ struct ClosedRequestsScreen: View {
 
                     Button {
                         AppHaptics.trigger()
+                        spreadsheetImportSession = store.archiveSessionRevision
                         isSpreadsheetImporterPresented = true
                     } label: {
                         Label(store.snapshot == nil ? "Загрузить заявки" : "Обновить заявки", systemImage: "checklist.checked")
                     }
                     .disabled(
-                        store.isImporting
+                        !store.hasArchiveAccess
+                            || store.isImporting
                             || store.isLoadingSnapshot
                             || store.isDeleting
                             || store.isSynchronizingClosedRequests
@@ -235,8 +238,9 @@ struct ClosedRequestsScreen: View {
                 return
             }
 
+            guard let revision = spreadsheetImportSession else { return }
             Task {
-                await store.importSpreadsheet(from: url)
+                await store.importSpreadsheet(from: url, sessionRevision: revision)
                 _ = await synchronizeClosedRequestsAutomatically(scope: .narrow)
             }
         }
@@ -312,28 +316,32 @@ struct ClosedRequestsScreen: View {
             await refreshSimpleOneRequests(showsSuccessNotice: false, forceCommentsRefresh: false)
         }
         .sheet(item: $clientCommentDraft) { draft in
-            ClientPersonalCommentEditor(
-                initialDraft: draft,
-                targetOptions: clientCommentTargetOptions,
-                terminalOptions: clientCommentTerminalOptions,
-                currentTarget: clientCommentCurrentTarget,
-                currentTerminalID: clientCommentCurrentTerminalID,
-                onSave: { updatedDraft in
-                    ClientPersonalCommentDraftStore.save(updatedDraft)
-                    Task {
-                        do {
-                            try await clientCommentsStore.save(updatedDraft)
-                            ClientPersonalCommentDraftStore.clear()
-                            store.notice = "Личный комментарий сохранен."
-                        } catch {
-                            store.errorMessage = appUserFacingErrorMessage(error)
+            if let access = try? SimpleOneProtectedAccess.capture(), store.hasArchiveAccess {
+                ClientPersonalCommentEditor(
+                    initialDraft: draft,
+                    targetOptions: clientCommentTargetOptions,
+                    terminalOptions: clientCommentTerminalOptions,
+                    currentTarget: clientCommentCurrentTarget,
+                    currentTerminalID: clientCommentCurrentTerminalID,
+                    onDraftChange: { ClientPersonalCommentDraftStore.save($0, access: access) },
+                    onSave: { updatedDraft in
+                        ClientPersonalCommentDraftStore.save(updatedDraft, access: access)
+                        Task {
+                            do {
+                                try await clientCommentsStore.save(updatedDraft, access: access)
+                                try SimpleOneProtectedAccess.validate(access)
+                                ClientPersonalCommentDraftStore.clear(access: access)
+                                store.notice = "Личный комментарий сохранен."
+                            } catch {
+                                store.errorMessage = appUserFacingErrorMessage(error)
+                            }
                         }
                     }
-                }
-            )
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
-            .presentationBackgroundInteraction(.disabled)
+                )
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationBackgroundInteraction(.disabled)
+            }
         }
         .sheet(item: $warehouseTerminalSelection) { selection in
             WarehouseRequestsSheet(

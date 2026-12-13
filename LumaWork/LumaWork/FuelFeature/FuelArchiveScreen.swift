@@ -13,7 +13,7 @@ struct FuelArchiveScreen: View {
     }
 
     private var projection: FuelProjection {
-        FuelProjection(records: records)
+        FuelProjection(records: records, effectiveFuelRates: store.effectiveFuelRates)
     }
 
     private var sortedRecords: [FuelRecord] {

@@ -40,10 +40,20 @@ enum NewsText {
     }
 
     static func url(_ address: String) -> URL? {
-        guard let url = URL(string: address, encodingInvalidCharacters: false),
+        guard !address.contains(where: \.isWhitespace), let url = URL(string: address),
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = url.host(), !host.isEmpty else { return nil }
+              let host = url.host(), !host.isEmpty, url.user() == nil, url.password() == nil else { return nil }
         return url
+    }
+
+    static func linkMarkup(label: String, address: String) -> String? {
+        guard let target = url(address.trimmingCharacters(in: .whitespacesAndNewlines)),
+              !label.allSatisfy(\.isWhitespace), !label.contains(where: \.isNewline) else { return nil }
+        let escaped = label
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+        return "[\(escaped)](<\(target.absoluteString)>)"
     }
 
     // Admin detail responses omit textPreview. Use the same presentation rules for live edits.

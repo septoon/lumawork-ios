@@ -39,6 +39,7 @@ struct SimpleOneSessionKeychain {
 
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecSuccess {
+            SimpleOneProtectedAccess.clearArchiveOwner()
             generation = UUID()
             NotificationCenter.default.post(name: .simpleOneSessionChanged, object: nil)
             return
@@ -54,6 +55,7 @@ struct SimpleOneSessionKeychain {
         guard addStatus == errSecSuccess else {
             throw SimpleOneServiceError.server("Не удалось сохранить сессию SimpleOne.")
         }
+        SimpleOneProtectedAccess.clearArchiveOwner()
         generation = UUID()
         NotificationCenter.default.post(name: .simpleOneSessionChanged, object: nil)
     }
@@ -65,6 +67,7 @@ struct SimpleOneSessionKeychain {
             kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
+        SimpleOneProtectedAccess.clearArchiveOwner()
         generation = UUID()
         NotificationCenter.default.post(name: .simpleOneSessionChanged, object: nil)
     }

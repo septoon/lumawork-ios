@@ -119,9 +119,18 @@ private struct AdminNewsEditorScreen: View {
     @State private var confirmsNewDraft = false
     @State private var confirmsUnpublish = false
     @State private var showsPublication = false
+    @State private var textSelection: TextSelection?
+    @State private var linkDraft: LinkDraft?
+    @State private var linkAddress = ""
     @FocusState private var focusedField: Field?
 
     private enum Field { case title, text }
+    private struct LinkDraft: Identifiable {
+        let id = UUID()
+        let source: String
+        let range: Range<String.Index>
+        var label: String { String(source[range]) }
+    }
 
     init(api: NewsAPI, summary: AdminNewsSummary?, canEdit: Bool, canPublish: Bool, onChange: @escaping () async -> Void) {
         self.api = api
@@ -179,6 +188,39 @@ private struct AdminNewsEditorScreen: View {
         .sheet(isPresented: $showsRecovery) {
             NewsDraftRecoverySheet(api: api, store: store)
         }
+        .sheet(item: $linkDraft) { draft in
+            NavigationStack {
+                Form {
+                    Section("Выделенный текст") {
+                        Text(draft.label).lineLimit(3)
+                    }
+                    Section("Адрес") {
+                        TextField("https://", text: $linkAddress)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                }
+                .navigationTitle("Вставить ссылку")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Отмена") { linkDraft = nil }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Вставить") {
+                            guard store.text == draft.source,
+                                  let markup = NewsText.linkMarkup(label: draft.label, address: linkAddress) else { return }
+                            store.text.replaceSubrange(draft.range, with: markup)
+                            textSelection = nil
+                            linkDraft = nil
+                        }
+                        .disabled(store.text != draft.source || NewsText.linkMarkup(label: draft.label, address: linkAddress) == nil)
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
         .confirmationDialog("Создать новый черновик?", isPresented: $confirmsNewDraft, titleVisibility: .visible) {
             Button("Продолжить создание") { store.allowNewDraft() }
         } message: {
@@ -204,10 +246,19 @@ private struct AdminNewsEditorScreen: View {
                     TextField("Заголовок (необязательно)", text: $store.title, axis: .vertical)
                         .lineLimit(1...4)
                         .focused($focusedField, equals: .title)
-                    TextEditor(text: $store.text)
+                    TextEditor(text: $store.text, selection: $textSelection)
                         .frame(minHeight: 170)
                         .focused($focusedField, equals: .text)
                         .accessibilityLabel("Текст новости")
+                    Button {
+                        guard let range = selectedLinkRange else { return }
+                        linkAddress = ""
+                        linkDraft = LinkDraft(source: store.text, range: range)
+                    } label: {
+                        Label("Вставить ссылку", systemImage: "link")
+                    }
+                    .disabled(selectedLinkRange == nil)
+                    .accessibilityHint("Выделите фрагмент текста новости")
                 } header: {
                     Text("Оригинал новости")
                 } footer: {
@@ -238,6 +289,15 @@ private struct AdminNewsEditorScreen: View {
         }
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var selectedLinkRange: Range<String.Index>? {
+        guard case .selection(let range) = textSelection?.indices,
+              !range.isEmpty, range.lowerBound >= store.text.startIndex,
+              range.upperBound <= store.text.endIndex,
+              !store.text[range].contains(where: \.isNewline),
+              !store.text[range].allSatisfy(\.isWhitespace) else { return nil }
+        return range
     }
 
     private var coverSection: some View {
