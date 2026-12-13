@@ -46,7 +46,7 @@ struct LeaderboardContent: View {
                 }
                 if store.loading {
                     skeleton
-                } else if let response = store.response?.participantsOnly {
+                } else if let response = store.response {
                     if let me = response.me {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Моя позиция").font(.caption.weight(.semibold)).foregroundStyle(AppTheme.mutedTint)
@@ -64,7 +64,7 @@ struct LeaderboardContent: View {
                     .font(.caption.weight(.semibold)).foregroundStyle(AppTheme.mutedTint)
                     }
                     if response.items.isEmpty {
-                        Text("Пока нет пользователей с выгрузкой SO.").font(.subheadline).foregroundStyle(AppTheme.mutedTint)
+                        Text("Нет пользователей по выбранным фильтрам.").font(.subheadline).foregroundStyle(AppTheme.mutedTint)
                     }
                     ForEach(response.items) { entry in
                         LeaderboardRow(entry: entry)

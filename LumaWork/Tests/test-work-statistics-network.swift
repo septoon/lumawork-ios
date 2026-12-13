@@ -34,16 +34,19 @@ extension WorkStatisticsTests {
     try check(log.all.filter{$0.httpMethod=="PUT"}.count == 1)
     try check(sync.publicationRevision == 1, "a confirmed snapshot must notify the visible leaderboard")
     sync.endRefresh()
-    // Narrow completion must not publish an all-time snapshot.
+    var archive = ClosedRequestsSnapshot(fileName:"test", importedAt:Date(), records:[],
+        syncState: ClosedRequestsSyncState(userID:"fixture-so", isWideBaselineTrusted:true,
+            requiresNarrowFullReconciliation:false, recordsBySysID:[:]))
+    // An unchanged monthly pass needs no extra publication.
     let before = log.all.count
     await sync.beginRefresh(sourceUserID:"fixture-so")
     try sync.markSourcePassDirty()
-    await sync.commitBatch(.init(userID:"fixture-so",scope:.narrow,changes:[],watermark:nil,totalCount:0))
+    await sync.commitBatch(.init(userID:"fixture-so",scope:.narrow,changes:[],watermark:nil,totalCount:0),snapshot:archive)
     try await Task.sleep(for:.milliseconds(50))
     try check(log.all.count == before+1)
     try check(sync.publicationRevision == 1, "a recent-only pass must not refresh the leaderboard")
     try sync.markSourcePassDirty()
-    await sync.commitBatch(.init(userID:"fixture-so",scope:.wide,changes:[],watermark:nil,totalCount:0))
+    await sync.commitBatch(.init(userID:"fixture-so",scope:.wide,changes:[],watermark:nil,totalCount:0),snapshot:archive)
     try await Task.sleep(for:.milliseconds(100))
     try check(log.all.filter{$0.httpMethod=="PUT"}.count == 2)
     sync.endRefresh()
@@ -55,6 +58,28 @@ extension WorkStatisticsTests {
     try sync.markSourcePassDirty();await sync.commitBaseline(records:[],narrow:nil,wide:nil)
     try await Task.sleep(for:.milliseconds(100)); sync.endRefresh()
     try check(log.all.filter{$0.httpMethod=="PUT"}.count == 3)
+    // First publication can use an already verified archive even when SO returns no new requests.
+    let seed = WorkStatisticsSyncCoordinator(config:config,directory:folder.appendingPathComponent("seed"),session:session)
+    let done = XLSXRequestsParser.record(fromExportRow:["Номер заявки":"fixture-private","Код закрытия":"Решено с выездом",
+        "Тип заявки":"install","Выполнена":"01.11.2026 15:00"])!
+    var returned = done; returned.requestNumber = "other"; returned.requestType = "Возврат оборудования"
+    archive.records = [done, returned]
+    await seed.beginRefresh(sourceUserID:"fixture-so"); try seed.markSourcePassDirty()
+    await seed.commitBatch(.init(userID:"fixture-so",scope:.wide,changes:[],watermark:nil,totalCount:0),snapshot:archive)
+    try await Task.sleep(for:.milliseconds(100))
+    try check(seed.publicationRevision == 1, "first publication from owned archive")
+    seed.endRefresh()
+    var added = done; added.requestNumber = "new"
+    archive.records.append(added)
+    let recentChange = SimpleOneClosedSyncChange(sysID:"new",requestNumber:"new",cursor:.init(updatedAt:"v2",sysID:"new"),
+        record:added,excludedFromArchive:false)
+    await seed.beginRefresh(sourceUserID:"fixture-so"); try seed.markSourcePassDirty()
+    await seed.commitBatch(.init(userID:"fixture-so",scope:.narrow,changes:[recentChange],watermark:recentChange.cursor,totalCount:1),snapshot:archive)
+    try await Task.sleep(for:.milliseconds(100))
+    try check(seed.publicationRevision == 2, "monthly changes publish without waiting for a second sync")
+    let published = try JSONDecoder().decode(WorkStatisticsUpload.self, from: statisticsRequestBody(log.all.last!))
+    try check(published.months.first?.metrics.completedWithVisitCount == ClosedRequestsAnalyticsData(records: archive.records).completedCount)
+    seed.endRefresh()
     // Offline preflight remains unsendable after source completion and restart.
     StatisticsURLProtocol.handler = { request in log.append(request); return (503,Data("{}".utf8),0) }
     let offline = WorkStatisticsSyncCoordinator(config:config,directory:folder.appendingPathComponent("offline"),session:session)
@@ -105,10 +130,10 @@ extension WorkStatisticsTests {
     var missing = zero; missing.userId = "missing"; missing.hasData = false; missing.value = nil; missing.completedWithVisitCount = nil; missing.isCurrentUser = true
     var mixed = board; mixed.items = [zero, missing]; mixed.me = missing; mixed.currentUserInScope = true
     mixed.registeredUsersCount = 60; mixed.totalCount = 60; mixed.usersWithDataCount = 1; mixed.nextOffset = 50
-    let participants = mixed.participantsOnly
-    try check(participants.items.map(\.userId) == ["zero"] && participants.me == nil && !participants.currentUserInScope && participants.nextOffset == nil, "only uploaded users, including zero; no empty tail pages")
-    mixed.usersWithDataCount = 55
-    try check(mixed.participantsOnly.nextOffset == 50, "preserve server offsets while participants remain")
+    var stale = mixed
+    stale.items[0].value = 2114
+    stale.items[0].completedWithVisitCount = 1035
+    try check((try? stale.validate(period: .all, category: .all, city: "all")) == nil, "reject stale closed totals")
 
     StatisticsURLProtocol.handler = { request in
         log.append(request)
@@ -124,9 +149,21 @@ extension WorkStatisticsTests {
     let key = LeaderboardCache.Key(ownerID:"fixture-owner",sourceUserID:"fixture-so",periodKey:"all",period:.all,category:.all,city:"all")
     try check(cache.read(key) != nil, "empty success is cached")
     try cache.save(mixed, key:key)
-    try check(cache.read(key)?.response.participantsOnly.items.map(\.userId) == ["zero"], "legacy cache must hide users without SO upload")
-    var noUploads = mixed; noUploads.items = [missing]; noUploads.usersWithDataCount = 0
-    try check(noUploads.participantsOnly.items.isEmpty && noUploads.participantsOnly.nextOffset == nil, "empty participants do not expose no-data pages")
+    let restoredBoard = cache.read(key)?.response
+    try check(restoredBoard == mixed, "keep zero, missing current user and pages beyond usersWithDataCount")
+    let firstPage = mixed
+    StatisticsURLProtocol.handler = { request in
+        let offset = URLComponents(url:request.url!,resolvingAgainstBaseURL:false)!.queryItems!.first{$0.name=="offset"}!.value!
+        var page = firstPage
+        if offset == "50" {
+            var last = firstPage.me!; last.userId = "last"; last.isCurrentUser = false
+            page.items = [last]; page.nextOffset = nil
+        }
+        return (200,try JSONEncoder().encode(page),0)
+    }
+    await store.show()
+    await store.loadNextPage()
+    try check(store.response?.items.map(\.userId) == ["zero","missing","last"] && store.response?.me == missing, "preserve users without snapshots")
     try cache.save(board,key:key)
     StatisticsURLProtocol.handler = { _ in (503,Data("{}".utf8),0.1) }
     let reboot = LeaderboardStore(config:config,cache:cache,session:session);reboot.configure(sourceUserID:"fixture-so")

@@ -4,6 +4,7 @@ nonisolated struct WorkStatisticsSourceIndex: Codable, Sendable {
     let ownerID: String
     let sourceUserID: String
     var rulesVersion = 1
+    var archiveBased: Bool?
     var queryRevision = ClosedRequestsArchiveQuery.revision
     var generation: UInt64 = 0
     var dirty = true
@@ -17,7 +18,7 @@ nonisolated struct WorkStatisticsSourceIndex: Codable, Sendable {
     var numbersBySysID: [String: String] = [:]
 
     var requiresAuthoritativeBaseline: Bool {
-        dirty || !hasBaseline || rulesVersion != 1 || queryRevision != ClosedRequestsArchiveQuery.revision
+        dirty || !hasBaseline || archiveBased != true || rulesVersion != 1 || queryRevision != ClosedRequestsArchiveQuery.revision
     }
 
     mutating func replaceBaseline(ownerID: String, sourceUserID: String, records: [ClosedRequestRecord], syncedAt: Date) throws {
@@ -30,6 +31,7 @@ nonisolated struct WorkStatisticsSourceIndex: Codable, Sendable {
             if let old = replacement[number], old != contribution { throw WorkStatisticsIndexError.conflictingIdentity }
             replacement[number] = contribution
         }
+        archiveBased = true
         contributions = replacement
         numbersBySysID = [:]
         hasBaseline = true; dirty = false; wideComplete = true

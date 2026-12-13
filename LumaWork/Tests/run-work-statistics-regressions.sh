@@ -16,6 +16,7 @@ xcrun swiftc -parse-as-library "$task_test_dir/Models.swift" "$task_test_dir/Syn
  LumaWork/LumaWork/ClosedRequestsFeature/ClosedRequestsArchiveQuery.swift \
  LumaWork/LumaWork/HomeFeature/ProfileWorkClassification.swift \
  LumaWork/LumaWork/ClosedRequestsFeature/ClosedRequestsMerchantTINSupport.swift \
+ LumaWork/LumaWork/ClosedRequestsAnalyticsSupport/ClosedRequestsAnalyticsData.swift \
  LumaWork/LumaWork/WorkStatisticsFeature/WorkStatisticsModels.swift \
  LumaWork/LumaWork/WorkStatisticsFeature/WorkStatisticsAggregator.swift \
  LumaWork/LumaWork/WorkStatisticsFeature/WorkStatisticsSourceIndex.swift \

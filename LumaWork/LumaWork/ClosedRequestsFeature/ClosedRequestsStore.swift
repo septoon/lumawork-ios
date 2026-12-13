@@ -386,7 +386,7 @@ final class ClosedRequestsStore {
                         // Keep checking for future historical changes even if the
                         // recent period and the first wide probe are both empty.
                         if snapshot?.syncState?.userID == userID { snapshot?.syncState?.lastWideSuccessAt = Date() }
-                        await workStatistics?.commitBatch(SimpleOneClosedSyncBatch(userID: userID, scope: .wide, changes: [], watermark: nil, totalCount: 0))
+                        await workStatistics?.commitBatch(SimpleOneClosedSyncBatch(userID: userID, scope: .wide, changes: [], watermark: nil, totalCount: 0), snapshot: snapshot)
                         logger.info("Completed scope=wide, changes=0, emptyHead=true")
                         return 0
                     }
@@ -407,7 +407,7 @@ final class ClosedRequestsStore {
                       closedSyncTaskToken == token else { throw CancellationError() }
                 let applied = await applyClosedRequestsSyncBatch(batch, generation: context.generation)
                 guard applied else { throw SimpleOneServiceError.server(errorMessage ?? "Не удалось сохранить закрытые заявки.") }
-                await workStatistics?.commitBatch(batch)
+                await workStatistics?.commitBatch(batch, snapshot: snapshot)
                 logger.info("Completed scope=\(scope.rawValue, privacy: .public), changes=\(batch.changes.count), durationMs=\(Int(Date().timeIntervalSince(startedAt) * 1000))")
                 return batch.changes.lazy.compactMap(\.record).count
             } catch {
@@ -598,17 +598,17 @@ final class ClosedRequestsStore {
             let prepared = try await Task.detached(priority: .utility) {
                 let parsed = try XLSXRequestsParser.parse(data: file.data, fileName: file.fileName)
                 let merged = Self.mergeSnapshot(existing: existing, incoming: parsed)
-                return (parsed.records, merged.snapshot, try JSONEncoder().encode(merged.snapshot))
+                return (merged.snapshot, try JSONEncoder().encode(merged.snapshot))
             }.value
             try Task.checkCancellation()
             try SimpleOneProtectedAccess.validate(access)
             guard generation == closedSyncGeneration else { throw CancellationError() }
-            try saveSnapshotDataToDisk(prepared.2)
-            snapshot = prepared.1; recordsRevision &+= 1
+            try saveSnapshotDataToDisk(prepared.1)
+            snapshot = prepared.0; recordsRevision &+= 1
             await setClosedRequestsSyncBaseline(userID: userID, narrow: narrow.cursor, wide: wide.cursor)
             try SimpleOneProtectedAccess.validate(access)
             guard errorMessage == nil else { throw SimpleOneServiceError.server(errorMessage!) }
-            await workStatistics?.commitBaseline(records: prepared.0, narrow: narrow.cursor, wide: wide.cursor)
+            await workStatistics?.commitBaseline(records: prepared.0.records, narrow: narrow.cursor, wide: wide.cursor)
             markMerchantTINRepairCompleted()
         } else {
             _ = try await synchronizeFromSimpleOne(simpleOneStore, scope: .narrow, waitsForCurrentSync: true, isVerifiedRefresh: true)

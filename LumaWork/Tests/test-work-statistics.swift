@@ -10,6 +10,10 @@ func check(_ value: @autoclosure () throws -> Bool, _ message: String = "asserti
   for fixture in fixtures.cases {
    let record = XLSXRequestsParser.record(fromExportRow: fixture.row)!
    let contribution = WorkStatisticsAggregator.contribution(record)
+   let analytics = ClosedRequestsAnalyticsData(records: [record])
+   try check(analytics.completedCount == contribution.metrics.completedWithVisitCount, fixture.name)
+   try check(analytics.returnEquipCount == contribution.metrics.returnEquipmentCount, fixture.name)
+   if analytics.completedCount > 0 { try check(analytics.latestMonthID == contribution.monthKey, fixture.name) }
    try check(contribution.monthKey == fixture.month, "month: \(fixture.name): \(contribution.monthKey ?? "unknown")")
    try check(contribution.metrics.completedWithVisitCount == fixture.completed, fixture.name)
    try check(contribution.metrics.returnEquipmentCount == fixture.returned, fixture.name)

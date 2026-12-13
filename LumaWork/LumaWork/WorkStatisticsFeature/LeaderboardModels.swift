@@ -56,17 +56,6 @@ nonisolated struct LeaderboardResponse: Codable, Equatable, Sendable {
     var me: LeaderboardEntry?
     var nextOffset: Int?
 
-    /// Apply to network and legacy cached responses without changing the wire contract.
-    var participantsOnly: Self {
-        var value = self
-        value.items = items.filter(\.hasData)
-        value.me = me.flatMap { $0.hasData ? $0 : nil }
-        value.currentUserInScope = value.me != nil
-        // Uploaded users, including real zeroes, precede rows without a snapshot on the server.
-        value.nextOffset = nextOffset.flatMap { $0 < usersWithDataCount ? $0 : nil }
-        return value
-    }
-
     func validate(period: LeaderboardPeriod, category: LeaderboardCategory, city: String) throws {
         guard self.period == period, self.category == category, self.city.key == city, timezone == "Europe/Moscow", rulesVersion == 1,
               periodKey == period.key(at: WorkStatisticsAggregator.parseDate(serverNow) ?? .distantPast),
@@ -75,7 +64,8 @@ nonisolated struct LeaderboardResponse: Codable, Equatable, Sendable {
               availableCities.contains(self.city), Set(items.map(\.userId)).count == items.count,
               currentUserInScope == (me != nil), nextOffset == nil || nextOffset! > 0 else { throw URLError(.cannotParseResponse) }
         for item in items + (me.map { [$0] } ?? []) {
-            guard !item.userId.isEmpty, !item.displayName.isEmpty, Set(item.categoryCounts.keys) == Set(ProfileWorkCategory.allCases.map(\.rawValue)),
+            guard category != .all || item.value == item.completedWithVisitCount,
+                  !item.userId.isEmpty, !item.displayName.isEmpty, Set(item.categoryCounts.keys) == Set(ProfileWorkCategory.allCases.map(\.rawValue)),
                   item.categoryCounts.values.allSatisfy({ $0 >= 0 }), item.rank == nil || item.rank! > 0,
                   item.hasData ? (item.value != nil && item.value! >= 0 && item.completedWithVisitCount != nil) : (item.value == nil && item.rank == nil),
                   (item.value ?? 0) > 0 || item.rank == nil else { throw URLError(.cannotParseResponse) }

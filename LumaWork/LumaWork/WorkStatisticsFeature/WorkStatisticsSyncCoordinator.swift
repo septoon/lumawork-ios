@@ -32,7 +32,11 @@ import Observation
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("WorkStatistics-v1", isDirectory: true)
     }
 
-    var requiresAuthoritativeBaseline: Bool { index?.requiresAuthoritativeBaseline ?? true }
+    var requiresAuthoritativeBaseline: Bool {
+        // A missing or pre-upgrade index can be seeded from a verified archive after its next full delta.
+        guard let index, index.archiveBased == true else { return false }
+        return index.requiresAuthoritativeBaseline
+    }
     var hasPendingPublication: Bool { notice != nil }
 
     func beginRefresh(sourceUserID: String) async {
@@ -41,6 +45,9 @@ import Observation
         guard let access, index != nil, !isSourcePassActive else { return }
         let stamp = epoch
         do {
+            // A monthly publication must settle before the following wide pass reads its revision.
+            await uploadTask?.value
+            try validate(access, epoch: stamp)
             let state = try await api.fetchMe()
             try validate(access, epoch: stamp)
             guard state.sourceUserId == sourceUserID, state.rulesVersion == 1 else { return }
@@ -90,19 +97,30 @@ import Observation
         } catch { if epoch == stamp, (try? SimpleOneProtectedAccess.capture()) == access { publishingFailed() } }
     }
 
-    func commitBatch(_ batch: SimpleOneClosedSyncBatch) async {
-        guard let access, let index, batch.isComplete else { return }
+    func commitBatch(_ batch: SimpleOneClosedSyncBatch, snapshot: ClosedRequestsSnapshot?) async {
+        guard let access, let index, batch.isComplete, let snapshot,
+              batch.userID == index.sourceUserID, snapshot.syncState?.userID == batch.userID, snapshot.syncState?.isWideBaselineTrusted == true else { return }
+        let records = snapshot.records
+        if !sourcePassCanApplyDelta {
+            guard batch.scope == .wide else { finishSourcePass(); return }
+            await commitBaseline(records: records, narrow: snapshot.syncState?.narrowWatermark, wide: snapshot.syncState?.wideWatermark)
+            return
+        }
         let stamp = epoch
-        let allowDirty = sourcePassCanApplyDelta
         do {
             let next = try await Task.detached(priority: .utility) {
                 var next = index
-                try next.applyCompletedBatch(ownerID: access.ownerID, batch: batch, syncedAt: Date(), allowDirtyCurrentPass: allowDirty)
+                try next.applyCompletedBatch(ownerID: access.ownerID, batch: batch, syncedAt: Date(), allowDirtyCurrentPass: true)
+                // The archive retains historical records and can also be cleaned up locally.
+                if next.contributions.count != records.count || batch.changes.contains(where: { $0.excludedFromArchive }) {
+                    try next.replaceBaseline(ownerID: access.ownerID, sourceUserID: batch.userID, records: records, syncedAt: Date())
+                }
+                next.wideComplete = true
                 return next
             }.value
             try validate(access, epoch: stamp)
             try saveIndex(next); self.index = next; isSourcePassActive = false
-            if batch.scope == .wide { await stageCandidate() }
+            if batch.scope == .wide || !batch.changes.isEmpty { await stageCandidate() }
         } catch { if epoch == stamp, (try? SimpleOneProtectedAccess.capture()) == access { publishingFailed() } }
     }
 

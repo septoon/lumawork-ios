@@ -86,7 +86,7 @@ import Observation
         await task.value
     }
     func loadNextPage() async {
-        guard !loading, !isRefreshing, !isLoadingPage, let offset = response?.participantsOnly.nextOffset, let access else { return }
+        guard !loading, !isRefreshing, !isLoadingPage, let offset = response?.nextOffset, let access else { return }
         let stamp = generation
         isLoadingPage = true
         defer { if generation == stamp { isLoadingPage = false } }

@@ -6,8 +6,7 @@ nonisolated enum WorkStatisticsAggregator {
     static func contribution(_ record: ClosedRequestRecord) -> WorkContribution {
         var metrics = WorkStatisticsMetrics()
         metrics.closedCount = 1
-        let type = normalize(record.requestType)
-        if type == "returnequip" || type == "return_equip" || type.contains("возврат то") {
+        if isReturnEquipment(record.requestType) {
             metrics.returnEquipmentCount = 1
         } else if record.isCompletedWithVisit {
             metrics.completedWithVisitCount = 1
@@ -18,10 +17,23 @@ nonisolated enum WorkStatisticsAggregator {
                 metrics.unclassifiedCompletedCount = 1
             }
         }
-        let info: (String) -> String? = { key in record.infoFields.first { normalize($0.key).trimmingCharacters(in: CharacterSet(charactersIn: ":")) == normalize(key) }?.value }
-        let dates = [record.completedAt, record.workStatisticsDate] + ["Выполнена", "Время Выполнена", "Время выполнения", "Время решения", "resolvedAt"].map(info) + [record.closedInMulticardAt, record.closedAt]
-        let date = dates.compactMap { $0 }.compactMap(parseDate).first
-        return WorkContribution(monthKey: date.map(monthKey), metrics: metrics)
+        return WorkContribution(monthKey: completionDate(record).map(monthKey), metrics: metrics)
+    }
+
+    static func isReturnEquipment(_ raw: String) -> Bool {
+        let type = normalize(raw)
+        return type == "returnequip" || type == "return_equip" || type.contains("возврат")
+    }
+
+    static func completionDate(_ record: ClosedRequestRecord) -> Date? {
+        if let date = record.completedAt.flatMap(parseDate) ?? record.workStatisticsDate.flatMap(parseDate) { return date }
+        for label in ["Выполнена", "Время Выполнена", "Время выполнения", "Время решения", "resolvedAt"] {
+            let key = normalize(label)
+            if let value = record.infoFields.first(where: {
+                normalize($0.key).trimmingCharacters(in: CharacterSet(charactersIn: ":")) == key
+            })?.value, let date = parseDate(value) { return date }
+        }
+        return record.closedInMulticardAt.flatMap(parseDate) ?? parseDate(record.closedAt)
     }
 
     /// Read raw source values before the archive's device-timezone display conversion.
@@ -51,10 +63,10 @@ nonisolated enum WorkStatisticsAggregator {
     static func parseDate(_ raw: String) -> Date? {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return nil }
-        let iso = ISO8601DateFormatter()
-        if let date = iso.date(from: value) { return date }
-        iso.formatOptions.insert(.withFractionalSeconds)
-        if let date = iso.date(from: value) { return date }
+        if value.contains("T") {
+            if let date = try? Date.ISO8601FormatStyle().parse(value) { return date }
+            if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value) { return date }
+        }
         if let serial = Double(value), serial.isFinite, serial >= 1, serial < 3_000_000 {
             // Excel serial is a wall-clock calendar, not elapsed time in Moscow.
             // Moscow's historical 1899 offset differs from today's offset.
@@ -64,16 +76,20 @@ nonisolated enum WorkStatisticsAggregator {
             var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timezone
             return calendar.date(from: wallClock)
         }
-        for format in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "dd.MM.yyyy HH:mm:ss", "dd.MM.yyyy HH:mm", "yyyy-MM-dd", "dd.MM.yyyy"] {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.calendar = Calendar(identifier: .gregorian)
-            formatter.timeZone = timezone
-            formatter.dateFormat = format
-            formatter.isLenient = false
-            if let date = formatter.date(from: value) { return date }
-        }
-        return nil
+        return dateFormatters.lazy.compactMap { $0.date(from: value) }.first
+    }
+
+    private static let dateFormatters: [DateFormatter] = [
+        "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "dd.MM.yyyy HH:mm:ss", "dd.MM.yyyy HH:mm",
+        "yyyy-MM-dd", "dd.MM.yyyy", "MM.dd.yyyy HH:mm:ss", "MM.dd.yyyy HH:mm"
+    ].map { format in
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = timezone
+        formatter.dateFormat = format
+        formatter.isLenient = false
+        return formatter
     }
 
     static func monthKey(_ date: Date) -> String {

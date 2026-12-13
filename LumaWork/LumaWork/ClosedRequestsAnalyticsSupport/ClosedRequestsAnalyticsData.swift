@@ -1,11 +1,5 @@
 import Foundation
 
-private extension String {
-    func normalizedCrimeaAddress() -> String {
-        normalizedAddressStartingFromAlushta()
-    }
-}
-
 struct ClosedRequestsAnalyticsData {
     let completedCount: Int
     let returnEquipCount: Int
@@ -65,7 +59,7 @@ struct ClosedRequestsAnalyticsData {
                 }
             }
 
-            if Self.isReturnEquip(record.requestType) {
+            if WorkStatisticsAggregator.isReturnEquipment(record.requestType) {
                 returnEquipCount += 1
                 continue
             }
@@ -77,7 +71,7 @@ struct ClosedRequestsAnalyticsData {
             completedCount += 1
             typeCounts[Self.localizedRequestType(record.requestType), default: 0] += 1
 
-            guard let date = Self.parseClosedAt(record.closedAt) else {
+            guard let date = WorkStatisticsAggregator.completionDate(record) else {
                 continue
             }
 
@@ -209,18 +203,6 @@ struct ClosedRequestsAnalyticsData {
         }
     }
 
-    private static func isReturnEquip(_ raw: String) -> Bool {
-        let type = raw
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-            .lowercased()
-
-        return type == "returnequip"
-            || type == "return_equip"
-            || type.contains("возврат то")
-            || type.contains("возврат")
-    }
-
     nonisolated private static func distributionItems(_ counts: [String: Int]) -> [DistributionItem] {
         counts
             .map { DistributionItem(title: $0.key, count: $0.value) }
@@ -250,10 +232,6 @@ struct ClosedRequestsAnalyticsData {
     }
 
     private static func localizedRequestType(_ raw: String) -> String {
-        if isReturnEquip(raw) {
-            return "Возврат ТО"
-        }
-
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines) {
         case "install":
             return "Установка"
@@ -363,6 +341,7 @@ struct ClosedRequestsAnalyticsData {
 
     private static let monthKeyFormatter: DateFormatter = {
         let formatter = DateFormatter()
+        formatter.timeZone = WorkStatisticsAggregator.timezone
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM"
         return formatter
@@ -370,6 +349,7 @@ struct ClosedRequestsAnalyticsData {
 
     private static let dayKeyFormatter: DateFormatter = {
         let formatter = DateFormatter()
+        formatter.timeZone = WorkStatisticsAggregator.timezone
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter
@@ -377,6 +357,7 @@ struct ClosedRequestsAnalyticsData {
 
     private static let monthTitleFormatter: DateFormatter = {
         let formatter = DateFormatter()
+        formatter.timeZone = WorkStatisticsAggregator.timezone
         formatter.locale = Locale(identifier: "ru_RU")
         formatter.dateFormat = "LLLL yyyy"
         return formatter
@@ -384,6 +365,7 @@ struct ClosedRequestsAnalyticsData {
 
     private static let monthShortTitleFormatter: DateFormatter = {
         let formatter = DateFormatter()
+        formatter.timeZone = WorkStatisticsAggregator.timezone
         formatter.locale = Locale(identifier: "ru_RU")
         formatter.dateFormat = "LLL"
         return formatter
@@ -391,6 +373,7 @@ struct ClosedRequestsAnalyticsData {
 
     private static let dayTitleFormatter: DateFormatter = {
         let formatter = DateFormatter()
+        formatter.timeZone = WorkStatisticsAggregator.timezone
         formatter.locale = Locale(identifier: "ru_RU")
         formatter.dateFormat = "d MMMM yyyy"
         return formatter
@@ -399,6 +382,7 @@ struct ClosedRequestsAnalyticsData {
     private static let analyticsCalendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.locale = Locale(identifier: "ru_RU")
+        calendar.timeZone = WorkStatisticsAggregator.timezone
         calendar.firstWeekday = 2
         return calendar
     }()

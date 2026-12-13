@@ -28,6 +28,11 @@ struct ClosedRequestsAnalyticsScreen: View {
                 do { try await Task.sleep(for: .seconds(30)) } catch { return }
                 guard !Task.isCancelled else { return }
                 await leaderboardAccess.refresh()
+                if mode == .leaderboard, leaderboardAccess.isEnabled,
+                   !leaderboardStore.loading, !leaderboardStore.isRefreshing, !leaderboardStore.isLoadingPage,
+                   (leaderboardStore.response?.items.count ?? 0) <= 50 {
+                    await leaderboardStore.load(refresh: true)
+                }
             }
         }
         .onChange(of: leaderboardAccess.isEnabled) { _, enabled in
