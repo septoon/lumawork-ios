@@ -50,9 +50,6 @@ struct ClosedRequestsScreen: View {
     @State var warehouseSearchError: String?
     @State var isActiveStatusPickerPresented = false
     @State var isRefreshingSimpleOneData = true
-    @State var isRefreshingClosedRequestsArchive = false
-    @State var closedArchiveProgressFraction = 0.0
-    @State var closedArchiveProgressText = ""
     @State var cleanupRangeSelection: LocalArchiveCleanupRange?
     @State var isDeleteAllConfirmationPresented = false
     @State var closedDateRange: ClosedRange<Date>?
@@ -91,7 +88,7 @@ struct ClosedRequestsScreen: View {
                     if !store.isLoadingSnapshot, !closedRequests.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             closedRequestsHeader
-                            if store.isSynchronizingClosedRequests {
+                            if store.isSynchronizingClosedRequests && !store.isRefreshingVerifiedArchive {
                                 closedSyncProgressRow
                             }
 
@@ -151,7 +148,7 @@ struct ClosedRequestsScreen: View {
                     } label: {
                         Label("Обновить SimpleOne", systemImage: "arrow.clockwise")
                     }
-                    .disabled(simpleOneStore.isLoading || !simpleOneStore.isAuthorized || isRefreshingClosedRequestsArchive)
+                    .disabled(simpleOneStore.isLoading || !simpleOneStore.isAuthorized || store.isRefreshingVerifiedArchive)
 
                     Button {
                         Task {
@@ -160,7 +157,7 @@ struct ClosedRequestsScreen: View {
                     } label: {
                         Label("Обновить закрытые из SimpleOne", systemImage: "tray.and.arrow.down")
                     }
-                    .disabled(!simpleOneStore.isAuthorized || store.isImporting || store.isSynchronizingClosedRequests || isRefreshingClosedRequestsArchive)
+                    .disabled(!simpleOneStore.isAuthorized || store.isImporting || store.isSynchronizingClosedRequests || store.isRefreshingVerifiedArchive)
 
                     Button {
                         AppHaptics.trigger()
@@ -209,7 +206,7 @@ struct ClosedRequestsScreen: View {
                             || store.isLoadingSnapshot
                             || store.isDeleting
                             || store.isSynchronizingClosedRequests
-                            || isRefreshingClosedRequestsArchive
+                            || store.isRefreshingVerifiedArchive
                     )
 
                     Button {
@@ -383,7 +380,7 @@ struct ClosedRequestsScreen: View {
         }
         .task(id: store.errorMessage) {
             await appDismissTransientMessage(store.errorMessage) { value in
-                if store.errorMessage == value {
+                if store.errorMessage == value, !store.records.isEmpty {
                     store.errorMessage = nil
                 }
             }
@@ -423,7 +420,16 @@ struct ClosedRequestsScreen: View {
                 }
 
                 if let errorMessage = store.errorMessage {
-                    AppNoticeBanner(text: errorMessage, tint: AppTheme.dangerTint, isCritical: true)
+                    if requestsMode == .closed, closedRequests.isEmpty {
+                        AppCard {
+                            Label(errorMessage, systemImage: "exclamationmark.circle")
+                                .font(.subheadline)
+                                .foregroundStyle(AppTheme.dangerTint)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else {
+                        AppNoticeBanner(text: errorMessage, tint: AppTheme.dangerTint, isCritical: true)
+                    }
                 }
 
                 if let errorMessage = simpleOneStore.errorMessage {
@@ -434,9 +440,7 @@ struct ClosedRequestsScreen: View {
                     AppNoticeBanner(text: errorMessage, tint: AppTheme.dangerTint, isCritical: true)
                 }
 
-                if isRefreshingClosedRequestsArchive {
-                    closedArchiveProgressCard
-                } else if store.isSynchronizingClosedRequests, closedRequests.isEmpty {
+                if store.isRefreshingVerifiedArchive || (store.isSynchronizingClosedRequests && closedRequests.isEmpty) {
                     closedSyncProgressRow
                 }
 
@@ -501,7 +505,7 @@ private extension ClosedRequestsScreen {
                 closedDeletionDateRange == nil
                     || store.isLoadingSnapshot
                     || store.isDeleting
-                    || isRefreshingClosedRequestsArchive
+                    || store.isRefreshingVerifiedArchive
             )
 
             Button(role: .destructive) {
@@ -514,7 +518,7 @@ private extension ClosedRequestsScreen {
                 store.records.isEmpty
                     || store.isLoadingSnapshot
                     || store.isDeleting
-                    || isRefreshingClosedRequestsArchive
+                    || store.isRefreshingVerifiedArchive
             )
         }
     }
@@ -620,11 +624,18 @@ private extension ClosedRequestsScreen {
         if store.isLoadingSnapshot {
             AppLoadingView(title: "Открываю локальную базу заявок")
         } else if closedRequests.isEmpty {
-            AppEmptyState(
-                title: "Закрытых заявок пока нет",
-                message: "Загрузите Excel-файл, чтобы наполнить локальный архив.",
-                systemName: "checklist.checked"
-            )
+            if !store.isRefreshingVerifiedArchive && !store.isSynchronizingClosedRequests {
+                AppEmptyState(
+                    title: "Закрытых заявок пока нет",
+                    message: "Обновите архив из SimpleOne.",
+                    systemName: "checklist.checked"
+                )
+                Button("Обновить закрытые из SimpleOne") {
+                    Task { await refreshClosedRequestsArchiveFromSimpleOne() }
+                }
+                .buttonStyle(.bordered)
+                .disabled(store.isImporting || store.isDeleting)
+            }
         } else {
             if filteredRecordsCache.isEmpty {
                 AppEmptyState(

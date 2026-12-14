@@ -56,24 +56,32 @@ nonisolated extension SimpleOneRequestsService {
         userID: String,
         authKey: String
     ) async throws -> SimpleOneExportedFile {
-        let condition = closedRequestsExportCondition(userID: userID)
-        let payload: [String: Any] = [
-            "export": [
-                "condition": condition,
-                "type": "excel",
-                "tableName": "itsm_request",
-                "columns": Self.closedRequestsExportColumns
-            ],
-            "confirmExportLimitExceeded": false,
-            "userId": userID
-        ]
-        return try await createAndDownloadExport(
-            payload: payload,
-            userID: userID,
-            authKey: authKey,
-            defaultFileName: "itsm_request.xlsx",
-            timeoutMessage: "SimpleOne не подготовил XLSX-выгрузку."
-        )
+        let timeoutMessage = "SimpleOne не подготовил XLSX-выгрузку."
+        return try await withThrowingTaskGroup(of: SimpleOneExportedFile.self) { group in
+            group.addTask {
+                let payload: [String: Any] = [
+                    "export": [
+                        "condition": closedRequestsExportCondition(userID: userID),
+                        "type": "excel",
+                        "tableName": "itsm_request",
+                        "columns": Self.closedRequestsExportColumns
+                    ],
+                    "confirmExportLimitExceeded": false,
+                    "userId": userID
+                ]
+                return try await createAndDownloadExport(
+                    payload: payload, userID: userID, authKey: authKey,
+                    defaultFileName: "itsm_request.xlsx", timeoutMessage: timeoutMessage
+                )
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(150))
+                throw SimpleOneServiceError.server(timeoutMessage)
+            }
+            defer { group.cancelAll() }
+            guard let file = try await group.next() else { throw CancellationError() }
+            return file
+        }
     }
 
     func exportTimeReportXLSX(userID: String, authKey: String) async throws -> SimpleOneExportedFile {

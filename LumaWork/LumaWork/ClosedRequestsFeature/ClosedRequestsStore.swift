@@ -11,7 +11,7 @@ final class ClosedRequestsStore {
     private let merchantTINRepairStorageKey = "closed-requests-merchant-tin-repair-v2"
 
     @ObservationIgnored var workStatistics: WorkStatisticsSyncCoordinator?
-    private var isRefreshingVerifiedArchive = false
+    private(set) var isRefreshingVerifiedArchive = false
     private(set) var exportLease = SimpleOneAccessLease()
     private var storedSnapshot: ClosedRequestsSnapshot?
     private var archiveAccess: SimpleOneAccessSnapshot?
@@ -571,7 +571,11 @@ final class ClosedRequestsStore {
         guard !isRefreshingVerifiedArchive else { return }
         errorMessage = nil; notice = nil
         isRefreshingVerifiedArchive = true
-        defer { isRefreshingVerifiedArchive = false; workStatistics?.endRefresh() }
+        defer {
+            isRefreshingVerifiedArchive = false
+            closedSyncProgressText = nil
+            workStatistics?.endRefresh()
+        }
         try await waitForClosedRequestsSyncAvailability()
         try Task.checkCancellation()
         let access = try SimpleOneProtectedAccess.capture()
@@ -587,7 +591,8 @@ final class ClosedRequestsStore {
             guard narrow.userID == userID, wide.userID == userID else { throw CancellationError() }
             try SimpleOneProtectedAccess.validate(access)
             try workStatistics?.markSourcePassDirty()
-            let file = try await simpleOneStore.exportClosedRequestsXLSXForCurrentUser()
+            closedSyncProgressText = "Готовлю XLSX-выгрузку SimpleOne…"
+            let incoming = try await fetchClosedArchiveBaseline(simpleOneStore, access: access, wideHead: wide.cursor)
             try SimpleOneProtectedAccess.validate(access)
             try await waitForClosedRequestsSyncAvailability()
             try SimpleOneProtectedAccess.validate(access)
@@ -596,8 +601,7 @@ final class ClosedRequestsStore {
             isImporting = true
             defer { if generation == closedSyncGeneration { isImporting = false } }
             let prepared = try await Task.detached(priority: .utility) {
-                let parsed = try XLSXRequestsParser.parse(data: file.data, fileName: file.fileName)
-                let merged = Self.mergeSnapshot(existing: existing, incoming: parsed)
+                let merged = Self.mergeSnapshot(existing: existing, incoming: incoming)
                 return (merged.snapshot, try JSONEncoder().encode(merged.snapshot))
             }.value
             try Task.checkCancellation()
@@ -615,6 +619,35 @@ final class ClosedRequestsStore {
             _ = try await synchronizeFromSimpleOne(simpleOneStore, scope: .wide, waitsForCurrentSync: true, isVerifiedRefresh: true)
         }
         if let notice = workStatistics?.notice { self.notice = notice }
+    }
+
+    private func fetchClosedArchiveBaseline(
+        _ simpleOneStore: SimpleOneRequestsStore,
+        access: SimpleOneAccessSnapshot,
+        wideHead: ClosedRequestsSyncCursor?
+    ) async throws -> ClosedRequestsSnapshot {
+        do {
+            let file = try await simpleOneStore.exportClosedRequestsXLSXForCurrentUser()
+            try SimpleOneProtectedAccess.validate(access)
+            let parsed = try await Task.detached(priority: .utility) {
+                try XLSXRequestsParser.parse(data: file.data, fileName: file.fileName)
+            }.value
+            if !parsed.records.isEmpty || wideHead == nil { return parsed }
+        } catch SimpleOneServiceError.unauthorized {
+            throw SimpleOneServiceError.unauthorized
+        } catch {
+            if AppErrorPresentation.isCancellation(error) { throw CancellationError() }
+            try SimpleOneProtectedAccess.validate(access)
+            Logger(subsystem: "LumaWork", category: "ClosedRequestsSync")
+                .error("XLSX baseline unavailable: category=\(NetworkDiagnostics.errorCategory(error), privacy: .public)")
+        }
+
+        try Task.checkCancellation()
+        try SimpleOneProtectedAccess.validate(access)
+        closedSyncProgressText = "Загружаю список закрытых заявок из SimpleOne…"
+        let batch = try await simpleOneStore.fetchClosedSyncChanges(scope: .wide, since: nil, knownVersionsBySysID: [:])
+        try SimpleOneProtectedAccess.validate(access)
+        return ClosedRequestsSnapshot(fileName: "SimpleOne", importedAt: Date(), records: batch.changes.compactMap(\.record))
     }
 
     func setClosedRequestsSyncBaseline(

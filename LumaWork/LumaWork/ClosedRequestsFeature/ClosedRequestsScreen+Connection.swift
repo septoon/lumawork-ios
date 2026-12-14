@@ -14,22 +14,6 @@ extension ClosedRequestsScreen {
         .accessibilityElement(children: .combine)
     }
 
-    var closedArchiveProgressCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            AppLoadingView(title: "Обновляю закрытые заявки")
-            HStack(spacing: 10) {
-                ProgressView(value: closedArchiveProgressFraction)
-                    .tint(AppTheme.primaryTint)
-                Text("\(closedArchiveProgressPercent)%")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppTheme.primaryTint)
-            }
-            Text(closedArchiveProgressText.isEmpty ? "Готовлю XLSX-архив SimpleOne." : closedArchiveProgressText)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(AppTheme.mutedTint)
-        }
-    }
-
     var simpleOneConnectionCard: some View {
         @Bindable var simpleOneBinding = simpleOneStore
         return AppCard {
@@ -54,7 +38,7 @@ extension ClosedRequestsScreen {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel("Информация об архиве")
 
-                    if simpleOneStore.isLoading || isRefreshingSimpleOneData || store.isImporting || store.isDeleting || store.isSynchronizingClosedRequests || isRefreshingClosedRequestsArchive {
+                    if simpleOneStore.isLoading || isRefreshingSimpleOneData || store.isImporting || store.isDeleting || store.isSynchronizingClosedRequests || store.isRefreshingVerifiedArchive {
                         ProgressView()
                             .tint(AppTheme.primaryTint)
                     } else {
@@ -71,7 +55,7 @@ extension ClosedRequestsScreen {
                         .foregroundStyle(AppTheme.primaryTint)
                         .background(AppTheme.secondaryTint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .accessibilityLabel("Обновить заявки SimpleOne")
-                        .disabled(isRefreshingSimpleOneData || store.isImporting || store.isDeleting || store.isSynchronizingClosedRequests || isRefreshingClosedRequestsArchive)
+                        .disabled(isRefreshingSimpleOneData || store.isImporting || store.isDeleting || store.isSynchronizingClosedRequests || store.isRefreshingVerifiedArchive)
                     }
                 }
             } else {
@@ -111,15 +95,15 @@ extension ClosedRequestsScreen {
                         }
                     } label: {
                         HStack {
-                            if simpleOneStore.isSigningIn || isRefreshingSimpleOneData || store.isImporting || isRefreshingClosedRequestsArchive {
+                            if simpleOneStore.isSigningIn || isRefreshingSimpleOneData || store.isImporting || store.isRefreshingVerifiedArchive {
                                 ProgressView()
                                     .tint(AppTheme.ink)
                             }
-                            Text(simpleOneStore.isSigningIn || isRefreshingSimpleOneData || store.isImporting || isRefreshingClosedRequestsArchive ? "Загрузка..." : "Войти и загрузить")
+                            Text(simpleOneStore.isSigningIn || isRefreshingSimpleOneData || store.isImporting || store.isRefreshingVerifiedArchive ? "Загрузка..." : "Войти и загрузить")
                         }
                     }
                     .buttonStyle(AppActionButtonStyle())
-                    .disabled(simpleOneStore.isSigningIn || isRefreshingSimpleOneData || store.isImporting || isRefreshingClosedRequestsArchive)
+                    .disabled(simpleOneStore.isSigningIn || isRefreshingSimpleOneData || store.isImporting || store.isRefreshingVerifiedArchive)
                 }
             }
         }
@@ -143,7 +127,6 @@ extension ClosedRequestsScreen {
         }
 
         isRefreshingSimpleOneData = true
-        store.errorMessage = nil
         store.notice = nil
         defer { isRefreshingSimpleOneData = false }
 
@@ -188,26 +171,16 @@ extension ClosedRequestsScreen {
     }
 
     func refreshClosedRequestsArchiveFromSimpleOne() async {
-        guard !store.isDeleting, !store.isImporting else { return }
+        guard !store.isDeleting, !store.isImporting, !store.isRefreshingVerifiedArchive else { return }
         guard simpleOneStore.isAuthorized else {
             simpleOneStore.errorMessage = SimpleOneServiceError.missingCredentials.errorDescription
             return
         }
 
-        isRefreshingClosedRequestsArchive = true
-        closedArchiveProgressFraction = 0.08
-        closedArchiveProgressText = "Готовлю XLSX-выгрузку SimpleOne."
-        store.errorMessage = nil
-        store.notice = nil
-        defer {
-            isRefreshingClosedRequestsArchive = false
-            closedArchiveProgressFraction = 0
-            closedArchiveProgressText = ""
-        }
-
         do {
             try await store.refreshVerifiedClosedArchive(simpleOneStore, forceBaseline: true)
-            closedArchiveProgressFraction = 1
+        } catch is CancellationError {
+            return
         } catch {
             store.notice = nil
             store.errorMessage = appUserFacingErrorMessage(error)
@@ -222,7 +195,7 @@ extension ClosedRequestsScreen {
     ) async -> Int {
         guard simpleOneStore.isAuthorized,
               (waitsForCurrentSync || (!simpleOneStore.isLoading && !isRefreshingSimpleOneData)),
-              !isRefreshingClosedRequestsArchive,
+              !store.isRefreshingVerifiedArchive,
               !store.isImporting,
               !store.isDeleting else {
             return 0
@@ -249,10 +222,6 @@ extension ClosedRequestsScreen {
 
     var activeRequests: [SimpleOneRequestRecord] {
         simpleOneStore.activeRequests
-    }
-
-    var closedArchiveProgressPercent: Int {
-        min(100, max(0, Int((closedArchiveProgressFraction * 100).rounded())))
     }
 
     var closedRequests: [ClosedRequestRecord] {

@@ -169,12 +169,17 @@ final class AppDataStores {
     func runClosedRequestsAutomaticSync() async {
         let logger = Logger(subsystem: "LumaWork", category: "ClosedRequestsSync")
         while simpleOneStore.isAuthorized, !Task.isCancelled {
+            let access = try? SimpleOneProtectedAccess.capture()
             do {
                 try await closedRequestsStore.refreshClosedArchiveAutomatically(simpleOneStore)
             } catch is CancellationError {
                 if Task.isCancelled { return }
             } catch {
                 logger.error("Automatic closed requests sync failed: category=\(NetworkDiagnostics.errorCategory(error), privacy: .public)")
+                if let access, (try? SimpleOneProtectedAccess.capture()) == access,
+                   closedRequestsStore.records.isEmpty, !Task.isCancelled {
+                    closedRequestsStore.errorMessage = appUserFacingErrorMessage(error, showsNetworkBanner: false)
+                }
             }
             do { try await Task.sleep(for: .seconds(120)) } catch { return }
         }
