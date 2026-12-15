@@ -32,11 +32,6 @@ import Observation
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("WorkStatistics-v1", isDirectory: true)
     }
 
-    var requiresAuthoritativeBaseline: Bool {
-        // A missing or pre-upgrade index can be seeded from a verified archive after its next full delta.
-        guard let index, index.archiveBased == true else { return false }
-        return index.requiresAuthoritativeBaseline
-    }
     var hasPendingPublication: Bool { notice != nil }
 
     func beginRefresh(sourceUserID: String) async {

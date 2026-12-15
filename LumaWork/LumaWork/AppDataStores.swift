@@ -171,7 +171,7 @@ final class AppDataStores {
         while simpleOneStore.isAuthorized, !Task.isCancelled {
             let access = try? SimpleOneProtectedAccess.capture()
             do {
-                try await closedRequestsStore.refreshClosedArchiveAutomatically(simpleOneStore)
+                try await closedRequestsStore.refreshClosedRequestsChanges(simpleOneStore, automatically: true)
             } catch is CancellationError {
                 if Task.isCancelled { return }
             } catch {
@@ -210,9 +210,7 @@ final class AppDataStores {
 
     private func refreshClosedRequestsFromSimpleOne() async {
         do {
-            try await closedRequestsStore.waitForClosedRequestsSyncAvailability()
-
-            try await closedRequestsStore.refreshVerifiedClosedArchive(simpleOneStore)
+            try await closedRequestsStore.refreshClosedRequestsChanges(simpleOneStore)
         } catch is CancellationError {
             return
         } catch {

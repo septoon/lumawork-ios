@@ -1,5 +1,4 @@
 import Foundation
-import OSLog
 import SwiftUI
 
 extension ClosedRequestsScreen {
@@ -154,69 +153,31 @@ extension ClosedRequestsScreen {
         )
         guard simpleOneStore.errorMessage == nil else { return }
 
-        await refreshClosedRequestsIncrementally(includesFullHistory: true)
+        await refreshClosedRequestsIncrementally()
 
         if store.errorMessage == nil {
             store.notice = store.workStatistics?.notice ?? "Активные и закрытые заявки обновлены."
         }
     }
 
-    func refreshClosedRequestsIncrementally(includesFullHistory: Bool = false) async {
+    func refreshClosedRequestsIncrementally() async {
         store.errorMessage = nil
         store.notice = nil
         do {
-            try await store.refreshVerifiedClosedArchive(simpleOneStore)
+            try await store.refreshClosedRequestsChanges(simpleOneStore)
         } catch is CancellationError { return }
         catch { store.errorMessage = appUserFacingErrorMessage(error) }
     }
 
-    func refreshClosedRequestsArchiveFromSimpleOne() async {
-        guard !store.isDeleting, !store.isImporting, !store.isRefreshingVerifiedArchive else { return }
-        guard simpleOneStore.isAuthorized else {
-            simpleOneStore.errorMessage = SimpleOneServiceError.missingCredentials.errorDescription
-            return
-        }
-
+    func restoreClosedRequestsArchive(sessionRevision: UInt64) async {
         do {
-            try await store.refreshVerifiedClosedArchive(simpleOneStore, forceBaseline: true)
+            try await store.restoreClosedArchiveFromSimpleOne(simpleOneStore, sessionRevision: sessionRevision)
         } catch is CancellationError {
             return
         } catch {
+            guard (try? store.validateArchiveSession(sessionRevision)) != nil else { return }
             store.notice = nil
             store.errorMessage = appUserFacingErrorMessage(error)
-        }
-    }
-
-    @discardableResult
-    func synchronizeClosedRequestsAutomatically(
-        scope: ClosedRequestsSyncScope,
-        waitsForCurrentSync: Bool = false,
-        reportsErrors: Bool = false
-    ) async -> Int {
-        guard simpleOneStore.isAuthorized,
-              (waitsForCurrentSync || (!simpleOneStore.isLoading && !isRefreshingSimpleOneData)),
-              !store.isRefreshingVerifiedArchive,
-              !store.isImporting,
-              !store.isDeleting else {
-            return 0
-        }
-
-        do {
-            let changedCount = try await store.synchronizeFromSimpleOne(
-                simpleOneStore,
-                scope: scope,
-                waitsForCurrentSync: waitsForCurrentSync
-            )
-            return changedCount
-        } catch is CancellationError {
-            return 0
-        } catch {
-            Logger(subsystem: "LumaWork", category: "ClosedRequestsSync")
-                .error("Automatic closed requests sync failed: category=\(NetworkDiagnostics.errorCategory(error), privacy: .public)")
-            if reportsErrors {
-                store.errorMessage = appUserFacingErrorMessage(error)
-            }
-            return 0
         }
     }
 

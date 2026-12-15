@@ -50,6 +50,7 @@ struct ClosedRequestsScreen: View {
     @State var warehouseSearchError: String?
     @State var isActiveStatusPickerPresented = false
     @State var isRefreshingSimpleOneData = true
+    @State private var archiveRecoverySession: UInt64?
     @State var cleanupRangeSelection: LocalArchiveCleanupRange?
     @State var isDeleteAllConfirmationPresented = false
     @State var closedDateRange: ClosedRange<Date>?
@@ -152,12 +153,19 @@ struct ClosedRequestsScreen: View {
 
                     Button {
                         Task {
-                            await refreshClosedRequestsArchiveFromSimpleOne()
+                            await refreshClosedRequestsIncrementally()
                         }
                     } label: {
-                        Label("Обновить закрытые из SimpleOne", systemImage: "tray.and.arrow.down")
+                        Label("Обновить закрытые из SimpleOne", systemImage: "arrow.clockwise")
                     }
                     .disabled(!simpleOneStore.isAuthorized || store.isImporting || store.isSynchronizingClosedRequests || store.isRefreshingVerifiedArchive)
+
+                    Button {
+                        archiveRecoverySession = store.archiveSessionRevision
+                    } label: {
+                        Label("Восстановить архив из SimpleOne…", systemImage: "tray.and.arrow.down")
+                    }
+                    .disabled(!canRestoreClosedArchive)
 
                     Button {
                         AppHaptics.trigger()
@@ -238,7 +246,6 @@ struct ClosedRequestsScreen: View {
             guard let revision = spreadsheetImportSession else { return }
             Task {
                 await store.importSpreadsheet(from: url, sessionRevision: revision)
-                _ = await synchronizeClosedRequestsAutomatically(scope: .narrow)
             }
         }
         .fileExporter(
@@ -371,6 +378,25 @@ struct ClosedRequestsScreen: View {
             cleanupRangeSelection: $cleanupRangeSelection,
             isDeleteAllConfirmationPresented: $isDeleteAllConfirmationPresented
         ))
+        .confirmationDialog(
+            "Восстановить архив из SimpleOne?",
+            isPresented: Binding(
+                get: { archiveRecoverySession != nil },
+                set: { if !$0 { archiveRecoverySession = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: archiveRecoverySession
+        ) { sessionRevision in
+            Button("Восстановить архив") {
+                Task { await restoreClosedRequestsArchive(sessionRevision: sessionRevision) }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: { _ in
+            Text("Приложение заново загрузит весь доступный архив закрытых заявок. Это может занять несколько минут.")
+        }
+        .onChange(of: store.archiveSessionRevision) { _, _ in
+            archiveRecoverySession = nil
+        }
         .task(id: store.notice) {
             await appDismissTransientMessage(store.notice) { value in
                 if store.notice == value {
@@ -627,14 +653,14 @@ private extension ClosedRequestsScreen {
             if !store.isRefreshingVerifiedArchive && !store.isSynchronizingClosedRequests {
                 AppEmptyState(
                     title: "Закрытых заявок пока нет",
-                    message: "Обновите архив из SimpleOne.",
+                    message: "При необходимости восстановите архив из SimpleOne.",
                     systemName: "checklist.checked"
                 )
-                Button("Обновить закрытые из SimpleOne") {
-                    Task { await refreshClosedRequestsArchiveFromSimpleOne() }
+                Button("Восстановить архив из SimpleOne…") {
+                    archiveRecoverySession = store.archiveSessionRevision
                 }
                 .buttonStyle(.bordered)
-                .disabled(store.isImporting || store.isDeleting)
+                .disabled(!canRestoreClosedArchive)
             }
         } else {
             if filteredRecordsCache.isEmpty {
@@ -676,6 +702,11 @@ private extension ClosedRequestsScreen {
                 }
             }
         }
+    }
+
+    var canRestoreClosedArchive: Bool {
+        simpleOneStore.isAuthorized && store.hasArchiveAccess && !store.isLoadingSnapshot
+            && !store.isImporting && !store.isDeleting && !store.isRefreshingVerifiedArchive
     }
 
     var closedRequestDepthStages: [String: Int] {

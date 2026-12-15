@@ -8,8 +8,6 @@ import UIKit
 @MainActor
 @Observable
 final class ClosedRequestsStore {
-    private let merchantTINRepairStorageKey = "closed-requests-merchant-tin-repair-v2"
-
     @ObservationIgnored var workStatistics: WorkStatisticsSyncCoordinator?
     private(set) var isRefreshingVerifiedArchive = false
     private(set) var exportLease = SimpleOneAccessLease()
@@ -88,16 +86,6 @@ final class ClosedRequestsStore {
         return (snapshot.records, updatedAt)
     }
 
-    var needsMerchantTINRepair: Bool {
-        guard let owner = archiveOwner, snapshot != nil else { return false }
-        return !UserDefaults.standard.bool(forKey: merchantTINRepairStorageKey + "-" + owner.storageID)
-    }
-
-    func markMerchantTINRepairCompleted() {
-        guard let owner = archiveOwner, hasArchiveAccess else { return }
-        UserDefaults.standard.set(true, forKey: merchantTINRepairStorageKey + "-" + owner.storageID)
-    }
-
     nonisolated static func deletionDateRange(in records: [ClosedRequestRecord]) -> ClosedRange<Date>? {
         let dates = records.compactMap(Self.deletionDate(for:))
         guard let earliestDate = dates.min(), let latestDate = dates.max() else {
@@ -118,7 +106,8 @@ final class ClosedRequestsStore {
 
     @discardableResult
     func deleteAllRecords() async -> Int {
-        guard hasArchiveAccess, !isDeleting, !isImporting, !isLoadingSnapshot, !isSynchronizingClosedRequests else { return 0 }
+        guard hasArchiveAccess, !isDeleting, !isImporting, !isLoadingSnapshot,
+              !isSynchronizingClosedRequests, !isRefreshingVerifiedArchive else { return 0 }
 
         let deletedCount = records.count
         return await replaceSnapshotAfterDeletion(
@@ -130,7 +119,8 @@ final class ClosedRequestsStore {
 
     @discardableResult
     func deleteRecords(from startDate: Date, through endDate: Date) async -> Int {
-        guard !isDeleting, !isImporting, !isLoadingSnapshot, !isSynchronizingClosedRequests, let snapshot else { return 0 }
+        guard !isDeleting, !isImporting, !isLoadingSnapshot, !isSynchronizingClosedRequests,
+              !isRefreshingVerifiedArchive, let snapshot else { return 0 }
 
         let bounds = Self.inclusiveDayBounds(from: startDate, through: endDate)
         let remainingRecords = snapshot.records.filter { record in
@@ -187,7 +177,8 @@ final class ClosedRequestsStore {
         parse: @escaping @Sendable () throws -> ClosedRequestsSnapshot
     ) async {
         guard (try? validateArchiveSession(sessionRevision)) != nil,
-              !isDeleting, !isImporting, !isLoadingSnapshot, !isSynchronizingClosedRequests else { return }
+              !isDeleting, !isImporting, !isLoadingSnapshot, !isSynchronizingClosedRequests,
+              !isRefreshingVerifiedArchive else { return }
         closedSyncGeneration &+= 1
         let generation = closedSyncGeneration
         isImporting = true
@@ -217,13 +208,12 @@ final class ClosedRequestsStore {
         _ = records
     }
 
-    func beginClosedRequestsSync(
+    private func beginClosedRequestsSync(
         userID: String,
         scope: ClosedRequestsSyncScope
     ) -> ClosedRequestsSyncContext? {
         guard let snapshot,
-              (snapshot.syncState?.userID ?? "").isEmpty || snapshot.syncState?.userID == userID,
-              !userID.isEmpty,
+              let watermark = incrementalWatermark(userID: userID, scope: scope),
               !isDeleting,
               !isImporting,
               !isLoadingSnapshot,
@@ -235,27 +225,6 @@ final class ClosedRequestsStore {
         isSynchronizingClosedRequests = true
         let state = snapshot.syncState
         let storedRequestNumbers = Set(snapshot.records.map(\.requestNumber))
-        let unclassifiedMissingRecords: [ClosedRequestsSyncCursor] = state?.recordsBySysID.compactMap { sysID, metadata in
-            guard !storedRequestNumbers.contains(metadata.requestNumber),
-                  metadata.excludedFromArchive != true else {
-                return nil
-            }
-            return ClosedRequestsSyncCursor(updatedAt: metadata.sysUpdatedAt, sysID: sysID)
-        } ?? []
-        let watermark: ClosedRequestsSyncCursor?
-        if scope == .wide, state?.userID == userID {
-            // Historical backfill is an explicit XLSX action. Normal refreshes
-            // track changes after the already reconciled recent-request head.
-            watermark = state?.wideWatermark ?? state?.narrowWatermark
-        } else if scope == .narrow, state?.requiresNarrowFullReconciliation == true {
-            watermark = nil
-        } else if let recoveryWatermark = unclassifiedMissingRecords.min() {
-            watermark = recoveryWatermark
-        } else if state?.userID == userID {
-            watermark = scope == .narrow ? state?.narrowWatermark : state?.wideWatermark
-        } else {
-            watermark = nil
-        }
         let knownVersionsBySysID: [String: String]
         let mayReuseVersions = state?.requiresNarrowFullReconciliation != true
             || state?.hasVerifiedReconciliationVersions == true
@@ -296,13 +265,12 @@ final class ClosedRequestsStore {
     }
 
     @discardableResult
-    func synchronizeFromSimpleOne(
+    private func synchronizeFromSimpleOne(
         _ simpleOneStore: SimpleOneRequestsStore,
         scope: ClosedRequestsSyncScope,
-        waitsForCurrentSync: Bool = false,
-        isVerifiedRefresh: Bool = false
+        waitsForCurrentSync: Bool
     ) async throws -> Int {
-        guard !isRefreshingVerifiedArchive || isVerifiedRefresh else { return 0 }
+        guard !isRefreshingVerifiedArchive else { return 0 }
         guard let authKey = simpleOneStore.browserAuthKey, simpleOneStore.isAuthorized else {
             throw SimpleOneServiceError.missingCredentials
         }
@@ -319,7 +287,7 @@ final class ClosedRequestsStore {
             } else {
                 guard waitsForCurrentSync else { return 0 }
                 _ = try await existing.value
-                return try await synchronizeFromSimpleOne(simpleOneStore, scope: scope, waitsForCurrentSync: true, isVerifiedRefresh: isVerifiedRefresh)
+                return try await synchronizeFromSimpleOne(simpleOneStore, scope: scope, waitsForCurrentSync: true)
             }
         }
         if waitsForCurrentSync { try await waitForClosedRequestsSyncAvailability() }
@@ -327,10 +295,10 @@ final class ClosedRequestsStore {
         let userID = try await simpleOneStore.closedSyncUserID()
         // Another caller can have started a task while user lookup was suspended.
         if closedSyncTask != nil {
-            return try await synchronizeFromSimpleOne(simpleOneStore, scope: scope, waitsForCurrentSync: waitsForCurrentSync, isVerifiedRefresh: isVerifiedRefresh)
+            return try await synchronizeFromSimpleOne(simpleOneStore, scope: scope, waitsForCurrentSync: waitsForCurrentSync)
         }
         guard simpleOneStore.isAuthorized, simpleOneStore.browserAuthKey == authKey else { throw CancellationError() }
-        guard !isRefreshingVerifiedArchive || isVerifiedRefresh else { return 0 }
+        guard !isRefreshingVerifiedArchive else { return 0 }
         guard let context = beginClosedRequestsSync(userID: userID, scope: scope) else {
             if waitsForCurrentSync { throw SimpleOneServiceError.server("Не удалось начать обновление закрытых заявок. Повторите попытку.") }
             return 0
@@ -342,10 +310,11 @@ final class ClosedRequestsStore {
         closedSyncAuthKey = authKey
         closedSyncPendingChanges = []
         closedSyncCheckpointAt = nil
-        closedSyncProgressText = scope == .narrow ? "Проверяю последние закрытые заявки…" : "Проверяю историю закрытых заявок…"
+        closedSyncProgressText = "Проверяю изменения закрытых заявок…"
+        let shouldPublishStatistics = incrementalWatermark(userID: userID, scope: .wide) != nil
         let startedAt = Date()
         let logger = Logger(subsystem: "LumaWork", category: "ClosedRequestsSync")
-        logger.info("Started scope=\(scope.rawValue, privacy: .public), hasWatermark=\(context.watermark != nil), knownVersions=\(context.knownVersionsBySysID.count)")
+        logger.info("Started delta scope=\(scope.rawValue, privacy: .public), knownVersions=\(context.knownVersionsBySysID.count)")
         let task = Task { @MainActor [weak self] () throws -> Int in
             guard let self else { throw CancellationError() }
 #if canImport(UIKit)
@@ -359,7 +328,7 @@ final class ClosedRequestsStore {
             }
 #endif
             defer {
-                workStatistics?.endRefresh()
+                if shouldPublishStatistics { workStatistics?.endRefresh() }
                 finishClosedRequestsSync(generation: context.generation)
                 if closedSyncTaskToken == token {
                     closedSyncTask = nil
@@ -371,29 +340,13 @@ final class ClosedRequestsStore {
                 }
             }
             do {
-                await workStatistics?.beginRefresh(sourceUserID: userID)
+                if shouldPublishStatistics { await workStatistics?.beginRefresh(sourceUserID: userID) }
                 try Task.checkCancellation()
                 guard simpleOneStore.isAuthorized, simpleOneStore.browserAuthKey == authKey,
                       closedSyncTaskToken == token, closedSyncGeneration == context.generation else { throw CancellationError() }
-                try workStatistics?.markSourcePassDirty()
-                var watermark = context.watermark
-                if scope == .wide, watermark == nil, snapshot?.syncState?.isWideBaselineTrusted != true {
-                    let head = try await simpleOneStore.fetchClosedSyncHead(scope: .wide)
-                    try Task.checkCancellation()
-                    guard head.userID == userID, simpleOneStore.isAuthorized,
-                          simpleOneStore.browserAuthKey == authKey, closedSyncTaskToken == token else { throw CancellationError() }
-                    guard let cursor = head.cursor else {
-                        // Keep checking for future historical changes even if the
-                        // recent period and the first wide probe are both empty.
-                        if snapshot?.syncState?.userID == userID { snapshot?.syncState?.lastWideSuccessAt = Date() }
-                        await workStatistics?.commitBatch(SimpleOneClosedSyncBatch(userID: userID, scope: .wide, changes: [], watermark: nil, totalCount: 0), snapshot: snapshot)
-                        logger.info("Completed scope=wide, changes=0, emptyHead=true")
-                        return 0
-                    }
-                    watermark = cursor
-                }
+                if shouldPublishStatistics { try workStatistics?.markSourcePassDirty() }
                 let batch = try await simpleOneStore.fetchClosedSyncChanges(
-                    scope: scope, since: watermark,
+                    scope: scope, since: context.watermark,
                     knownVersionsBySysID: context.knownVersionsBySysID,
                     onProgress: { [weak self] progress in
                         try await self?.receiveClosedSyncProgress(
@@ -407,7 +360,7 @@ final class ClosedRequestsStore {
                       closedSyncTaskToken == token else { throw CancellationError() }
                 let applied = await applyClosedRequestsSyncBatch(batch, generation: context.generation)
                 guard applied else { throw SimpleOneServiceError.server(errorMessage ?? "Не удалось сохранить закрытые заявки.") }
-                await workStatistics?.commitBatch(batch, snapshot: snapshot)
+                if shouldPublishStatistics { await workStatistics?.commitBatch(batch, snapshot: snapshot) }
                 logger.info("Completed scope=\(scope.rawValue, privacy: .public), changes=\(batch.changes.count), durationMs=\(Int(Date().timeIntervalSince(startedAt) * 1000))")
                 return batch.changes.lazy.compactMap(\.record).count
             } catch {
@@ -431,9 +384,8 @@ final class ClosedRequestsStore {
         try Task.checkCancellation()
         guard generation == closedSyncGeneration, simpleOneStore.isAuthorized,
               simpleOneStore.browserAuthKey == authKey else { throw CancellationError() }
-        let title = scope == .narrow ? "Последние заявки" : "История"
         let total = progress.totalCount.map { " из \($0)" } ?? ""
-        closedSyncProgressText = "\(title): проверено \(progress.scannedCount)\(total)"
+        closedSyncProgressText = "Изменения закрытых заявок: проверено \(progress.scannedCount)\(total)"
         Logger(subsystem: "LumaWork", category: "ClosedRequestsSync")
             .info("Checked scope=\(scope.rawValue, privacy: .public), rows=\(progress.scannedCount), total=\(progress.totalCount ?? -1), changes=\(progress.changes.count)")
         closedSyncPendingChanges.append(contentsOf: progress.changes)
@@ -541,33 +493,37 @@ final class ClosedRequestsStore {
         }
     }
 
-    func refreshClosedArchiveAutomatically(_ simpleOneStore: SimpleOneRequestsStore) async throws {
+    func refreshClosedRequestsChanges(_ simpleOneStore: SimpleOneRequestsStore, automatically: Bool = false) async throws {
         if isLoadingSnapshot { try await waitForClosedRequestsSyncAvailability() }
-        guard !isRefreshingVerifiedArchive, !isSynchronizingClosedRequests,
-              !isDeleting, !isImporting else { return }
+        guard !isRefreshingVerifiedArchive, !isDeleting, !isImporting,
+              !automatically || !isSynchronizingClosedRequests else { return }
         let access = try SimpleOneProtectedAccess.capture()
         let userID = try await simpleOneStore.closedSyncUserID()
         reconcileArchiveAccess()
-        try await waitForClosedRequestsSyncAvailability()
+        if isLoadingSnapshot { try await waitForClosedRequestsSyncAvailability() }
         try Task.checkCancellation()
         try SimpleOneProtectedAccess.validate(access)
-        workStatistics?.synchronizeAccess(sourceUserID: userID)
-        if needsVerifiedClosedArchiveBaseline(userID: userID) {
-            try await refreshVerifiedClosedArchive(simpleOneStore)
-        } else if shouldRunWideClosedRequestsSync(userID: userID) {
-            _ = try await synchronizeFromSimpleOne(simpleOneStore, scope: .wide)
-        } else {
-            workStatistics?.resumePending(sourceUserID: userID)
+        guard !isRefreshingVerifiedArchive else { return }
+
+        guard let scope = closedRequestsChangesScope(userID: userID, automatically: automatically) else {
+            if automatically {
+                if incrementalWatermark(userID: userID, scope: .wide) != nil {
+                    workStatistics?.resumePending(sourceUserID: userID)
+                }
+                return
+            }
+            throw SimpleOneServiceError.server(
+                "Для обновления изменений сначала восстановите архив из SimpleOne через меню «Действия»."
+            )
         }
+
+        _ = try await synchronizeFromSimpleOne(simpleOneStore, scope: scope, waitsForCurrentSync: !automatically)
+        if let notice = workStatistics?.notice { self.notice = notice }
     }
 
-    private func needsVerifiedClosedArchiveBaseline(userID: String) -> Bool {
-        needsMerchantTINRepair || snapshot?.syncState?.userID != userID ||
-            snapshot?.syncState?.isWideBaselineTrusted != true || workStatistics?.requiresAuthoritativeBaseline == true
-    }
-
-    /// Shared by automatic refresh, Requests and Home.
-    func refreshVerifiedClosedArchive(_ simpleOneStore: SimpleOneRequestsStore, forceBaseline: Bool = false) async throws {
+    /// Called only after the user confirms archive recovery.
+    func restoreClosedArchiveFromSimpleOne(_ simpleOneStore: SimpleOneRequestsStore, sessionRevision: UInt64) async throws {
+        try validateArchiveSession(sessionRevision)
         guard !isRefreshingVerifiedArchive else { return }
         errorMessage = nil; notice = nil
         isRefreshingVerifiedArchive = true
@@ -577,48 +533,51 @@ final class ClosedRequestsStore {
             workStatistics?.endRefresh()
         }
         try await waitForClosedRequestsSyncAvailability()
-        try Task.checkCancellation()
+        try validateArchiveSession(sessionRevision)
         let access = try SimpleOneProtectedAccess.capture()
         let userID = try await simpleOneStore.closedSyncUserID()
-        reconcileArchiveAccess()
-        try SimpleOneProtectedAccess.validate(access)
-        workStatistics?.synchronizeAccess(sourceUserID: userID)
-        if forceBaseline || needsVerifiedClosedArchiveBaseline(userID: userID) {
-            await workStatistics?.beginRefresh(sourceUserID: userID)
-            try SimpleOneProtectedAccess.validate(access)
-            let narrow = try await simpleOneStore.fetchClosedSyncHead(scope: .narrow)
-            let wide = try await simpleOneStore.fetchClosedSyncHead(scope: .wide)
-            guard narrow.userID == userID, wide.userID == userID else { throw CancellationError() }
-            try SimpleOneProtectedAccess.validate(access)
-            try workStatistics?.markSourcePassDirty()
-            closedSyncProgressText = "Готовлю XLSX-выгрузку SimpleOne…"
-            let incoming = try await fetchClosedArchiveBaseline(simpleOneStore, access: access, wideHead: wide.cursor)
-            try SimpleOneProtectedAccess.validate(access)
-            try await waitForClosedRequestsSyncAvailability()
-            try SimpleOneProtectedAccess.validate(access)
-            let existing = snapshot
-            let generation = closedSyncGeneration
-            isImporting = true
-            defer { if generation == closedSyncGeneration { isImporting = false } }
-            let prepared = try await Task.detached(priority: .utility) {
-                let merged = Self.mergeSnapshot(existing: existing, incoming: incoming)
-                return (merged.snapshot, try JSONEncoder().encode(merged.snapshot))
-            }.value
-            try Task.checkCancellation()
-            try SimpleOneProtectedAccess.validate(access)
-            guard generation == closedSyncGeneration else { throw CancellationError() }
-            try saveSnapshotDataToDisk(prepared.1)
-            snapshot = prepared.0; recordsRevision &+= 1
-            await setClosedRequestsSyncBaseline(userID: userID, narrow: narrow.cursor, wide: wide.cursor)
-            try SimpleOneProtectedAccess.validate(access)
-            guard errorMessage == nil else { throw SimpleOneServiceError.server(errorMessage!) }
-            await workStatistics?.commitBaseline(records: prepared.0.records, narrow: narrow.cursor, wide: wide.cursor)
-            markMerchantTINRepairCompleted()
-        } else {
-            _ = try await synchronizeFromSimpleOne(simpleOneStore, scope: .narrow, waitsForCurrentSync: true, isVerifiedRefresh: true)
-            _ = try await synchronizeFromSimpleOne(simpleOneStore, scope: .wide, waitsForCurrentSync: true, isVerifiedRefresh: true)
-        }
-        if let notice = workStatistics?.notice { self.notice = notice }
+        try validateArchiveSession(sessionRevision)
+        await workStatistics?.beginRefresh(sourceUserID: userID)
+        try validateArchiveSession(sessionRevision)
+        let startedAt = Date()
+        let narrow = try await simpleOneStore.fetchClosedSyncHead(scope: .narrow)
+        let wide = try await simpleOneStore.fetchClosedSyncHead(scope: .wide)
+        guard narrow.userID == userID, wide.userID == userID else { throw CancellationError() }
+        try validateArchiveSession(sessionRevision)
+        try workStatistics?.markSourcePassDirty()
+        closedSyncProgressText = "Готовлю XLSX-выгрузку SimpleOne…"
+        let incoming = try await fetchClosedArchiveBaseline(simpleOneStore, access: access, wideHead: wide.cursor)
+        try validateArchiveSession(sessionRevision)
+        let existing = snapshot
+        let emptyScopeWatermark = Self.closedSyncWatermark(at: startedAt)
+        let narrowWatermark = narrow.cursor ?? emptyScopeWatermark
+        let wideWatermark = wide.cursor ?? emptyScopeWatermark
+        let now = Date()
+        let syncState = ClosedRequestsSyncState(
+            userID: userID,
+            narrowWatermark: narrowWatermark,
+            wideWatermark: wideWatermark,
+            wideConditionRevision: ClosedRequestsArchiveQuery.revision,
+            lastNarrowSuccessAt: now,
+            lastWideSuccessAt: now,
+            isWideBaselineTrusted: true,
+            requiresNarrowFullReconciliation: false,
+            recordsBySysID: [:]
+        )
+        isImporting = true
+        defer { if sessionRevision == archiveSessionRevision { isImporting = false } }
+        let (updatedSnapshot, data) = try await Task.detached(priority: .utility) {
+            var updatedSnapshot = Self.mergeSnapshot(existing: existing, incoming: incoming).snapshot
+            updatedSnapshot.syncState = syncState
+            return (updatedSnapshot, try JSONEncoder().encode(updatedSnapshot))
+        }.value
+        try validateArchiveSession(sessionRevision)
+        try saveSnapshotDataToDisk(data)
+        snapshot = updatedSnapshot
+        recordsRevision &+= 1
+        await workStatistics?.commitBaseline(records: updatedSnapshot.records, narrow: narrowWatermark, wide: wideWatermark)
+        try validateArchiveSession(sessionRevision)
+        notice = workStatistics?.notice ?? "Архив закрытых заявок обновлён."
     }
 
     private func fetchClosedArchiveBaseline(
@@ -650,46 +609,37 @@ final class ClosedRequestsStore {
         return ClosedRequestsSnapshot(fileName: "SimpleOne", importedAt: Date(), records: batch.changes.compactMap(\.record))
     }
 
-    func setClosedRequestsSyncBaseline(
-        userID: String,
-        narrow: ClosedRequestsSyncCursor?,
-        wide: ClosedRequestsSyncCursor?
-    ) async {
-        guard !userID.isEmpty, var snapshot else { return }
-        let now = Date()
-        snapshot.syncState = ClosedRequestsSyncState(
-            userID: userID,
-            narrowWatermark: narrow,
-            wideWatermark: wide,
-            wideConditionRevision: ClosedRequestsArchiveQuery.revision,
-            lastNarrowSuccessAt: now,
-            lastWideSuccessAt: now,
-            isWideBaselineTrusted: true,
-            requiresNarrowFullReconciliation: false,
-            recordsBySysID: snapshot.syncState?.userID == userID
-                ? snapshot.syncState?.recordsBySysID ?? [:]
-                : [:]
-        )
-        let generation = closedSyncGeneration
-        do {
-            let data = try await Task.detached(priority: .utility) {
-                try JSONEncoder().encode(snapshot)
-            }.value
-            guard generation == closedSyncGeneration else { return }
-            try saveSnapshotDataToDisk(data)
-            self.snapshot = snapshot
-        } catch {
-            errorMessage = appUserFacingErrorMessage(error)
+    private func incrementalWatermark(userID: String, scope: ClosedRequestsSyncScope) -> ClosedRequestsSyncCursor? {
+        guard let state = snapshot?.syncState, !userID.isEmpty, state.userID == userID else { return nil }
+        switch scope {
+        case .narrow:
+            guard !state.requiresNarrowFullReconciliation else { return nil }
+            if let watermark = state.narrowWatermark { return watermark }
+            return state.isWideBaselineTrusted ? state.lastNarrowSuccessAt.map(Self.closedSyncWatermark(at:)) : nil
+        case .wide:
+            guard state.isWideBaselineTrusted,
+                  state.wideConditionRevision == ClosedRequestsArchiveQuery.revision else { return nil }
+            return state.wideWatermark ?? state.lastWideSuccessAt.map(Self.closedSyncWatermark(at:))
         }
     }
 
-    func shouldRunWideClosedRequestsSync(userID: String, now: Date = Date()) -> Bool {
-        guard let state = snapshot?.syncState,
-              state.userID == userID else {
-            return false
+    private nonisolated static func closedSyncWatermark(at date: Date) -> ClosedRequestsSyncCursor {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return ClosedRequestsSyncCursor(updatedAt: formatter.string(from: date), sysID: "")
+    }
+
+    func closedRequestsChangesScope(userID: String, automatically: Bool, now: Date = Date()) -> ClosedRequestsSyncScope? {
+        let hasWideWatermark = incrementalWatermark(userID: userID, scope: .wide) != nil
+        if automatically, hasWideWatermark {
+            let lastSuccess = snapshot?.syncState?.lastWideSuccessAt ?? .distantPast
+            return now.timeIntervalSince(lastSuccess) >= 60 ? .wide : nil
         }
-        guard let lastSuccess = state.lastWideSuccessAt else { return true }
-        return now.timeIntervalSince(lastSuccess) >= 60
+        if incrementalWatermark(userID: userID, scope: .narrow) != nil { return .narrow }
+        return hasWideWatermark ? .wide : nil
     }
 
     private func loadSnapshot(owner: SimpleOneArchiveOwner, revision: UInt64) async {

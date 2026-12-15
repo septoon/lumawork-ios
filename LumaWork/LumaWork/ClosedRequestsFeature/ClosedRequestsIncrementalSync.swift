@@ -45,7 +45,7 @@ nonisolated struct SimpleOneClosedSyncProgress: Sendable {
 
 nonisolated struct ClosedRequestsSyncContext: Hashable, Sendable {
     var generation: UInt64
-    var watermark: ClosedRequestsSyncCursor?
+    var watermark: ClosedRequestsSyncCursor
     var knownVersionsBySysID: [String: String]
 }
 

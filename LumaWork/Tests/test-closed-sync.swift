@@ -120,7 +120,7 @@ struct ClosedSyncTests {
             ("list versions avoid per-row version requests", listVersions),
             ("missing serial is loaded from its readable cell", missingSerial),
             ("unreadable serial cannot erase an archived value", unreadableSerial),
-            ("full reconciliation reuses only present owned records", knownVersions),
+            ("deltas reuse only present owned records", knownVersions),
             ("a failed later page leaves an importable checkpoint without advancing its cursor", checkpoints),
             ("an error after the ordered stopping boundary is ignored", speculativeFailure),
             ("unchanged history uses list pages without per-record HTTP", unchangedHistory),
@@ -129,14 +129,14 @@ struct ClosedSyncTests {
             ("a batch for B cannot merge into 1000 owned rows from A", differentArchiveOwner),
             ("an older XLSX import invalidates overwritten content versions", importedVersions),
             ("a server page-size cap cannot truncate history", cappedPages),
-            ("historical polling resumes from the recent cursor instead of restarting the archive", seededWideCursor),
+            ("a recent cursor stays usable while history awaits recovery", seededWideCursor),
             ("unchanged history is bounded on the server and reads no historical cells", serverDelta),
             ("unknown rows with the same timestamp as the cursor are retained", equalTimestampDelta),
             ("unchanged polling does not rewrite the archived rows", unchangedWrites),
             ("a delta cursor never declares an incomplete historical baseline complete", deltaBaseline),
             ("unseeded historical polling does not start an implicit backfill", unseededWide),
             ("updates to old closed requests still arrive through historical deltas", oldRequestDelta),
-            ("an empty head is rechecked later without downloading history", emptyWideHead),
+            ("routine refresh skips invalidated archive cursors", invalidatedArchive),
             ("a verified empty archive picks up every newly available closure", verifiedEmptyArchive),
             ("automatic store sync runs preflight before dirty and closes publication lifecycle", publishingLifecycle)
         ]
@@ -183,18 +183,17 @@ struct ClosedSyncTests {
 
     @MainActor static func knownVersions() async throws {
         let record = XLSXRequestsParser.record(fromExportRow: ["Номер заявки": "REQ-present", "Статус": "closed"])!
-        let state = ClosedRequestsSyncState(userID: "user", narrowWatermark: nil, wideWatermark: nil, lastNarrowSuccessAt: nil, lastWideSuccessAt: nil, isWideBaselineTrusted: false, requiresNarrowFullReconciliation: true, hasVerifiedReconciliationVersions: true, recordsBySysID: [
+        let cursor = ClosedRequestsSyncCursor(updatedAt: "2026-11-03 12:00:00", sysID: "present")
+        let state = ClosedRequestsSyncState(userID: "user", narrowWatermark: cursor, wideWatermark: nil, lastNarrowSuccessAt: nil, lastWideSuccessAt: nil, isWideBaselineTrusted: false, requiresNarrowFullReconciliation: false, hasVerifiedReconciliationVersions: true, recordsBySysID: [
             "present": .init(requestNumber: "REQ-present", sysUpdatedAt: "2026-11-03 12:00:00", lastSeenAt: Date()),
             "deleted": .init(requestNumber: "REQ-deleted", sysUpdatedAt: "2026-11-03 12:00:00", lastSeenAt: Date())
         ])
         let store = SyncStoreHarness(snapshot: ClosedRequestsSnapshot(fileName: "test", importedAt: Date(), records: [record], syncState: state))
         let context = store.beginClosedRequestsSync(userID: "user", scope: .narrow)!
-        try expect(context.watermark == nil, "Full reconciliation must still scan all rows")
-        try expect(context.knownVersionsBySysID == ["present": "2026-11-03 12:00:00"], "Present owned records should skip unchanged details; deleted records must be recovered")
+        try expect(context.watermark == cursor, "Delta moved the cursor to older records")
+        try expect(context.knownVersionsBySysID == ["present": "2026-11-03 12:00:00"], "Only present owned records may skip unchanged details")
         let other = SyncStoreHarness(snapshot: store.snapshot!)
         try expect(other.beginClosedRequestsSync(userID: "other", scope: .narrow) == nil, "Another user's metadata was reused")
-        var legacy = store.snapshot!; legacy.syncState?.hasVerifiedReconciliationVersions = nil
-        try expect(SyncStoreHarness(snapshot: legacy).beginClosedRequestsSync(userID: "user", scope: .narrow)!.knownVersionsBySysID.isEmpty, "Legacy manual-import metadata cannot vouch for imported content")
     }
 
     @MainActor static func checkpoints() async throws {
@@ -241,8 +240,8 @@ struct ClosedSyncTests {
     @MainActor static func sharedTask() async throws {
         let server = FixtureServer(); server.rows = [fixture("one")]
         let simpleOne = SyncSimpleOneHarness(service: service(server))
-        let store = SyncStoreHarness(snapshot: ClosedRequestsSnapshot(fileName: "test", importedAt: Date(), records: []))
-        let screen = Task { try await store.synchronizeFromSimpleOne(simpleOne, scope: .narrow) }
+        let store = SyncStoreHarness(snapshot: deltaSnapshot())
+        let screen = Task { try await store.synchronizeFromSimpleOne(simpleOne, scope: .narrow, waitsForCurrentSync: false) }
         try await Task.sleep(nanoseconds: 10_000_000)
         screen.cancel()
         let joined = try await store.synchronizeFromSimpleOne(simpleOne, scope: .narrow, waitsForCurrentSync: true)
@@ -255,8 +254,8 @@ struct ClosedSyncTests {
     @MainActor static func revokedAuthorization() async throws {
         let server = FixtureServer(); server.rows = [fixture("one")]
         let simpleOne = SyncSimpleOneHarness(service: service(server))
-        let store = SyncStoreHarness(snapshot: ClosedRequestsSnapshot(fileName: "test", importedAt: Date(), records: []))
-        let task = Task { try await store.synchronizeFromSimpleOne(simpleOne, scope: .narrow) }
+        let store = SyncStoreHarness(snapshot: deltaSnapshot())
+        let task = Task { try await store.synchronizeFromSimpleOne(simpleOne, scope: .narrow, waitsForCurrentSync: false) }
         try await Task.sleep(nanoseconds: 10_000_000)
         simpleOne.browserAuthKey = nil
         store.cancelClosedRequestsSync()
@@ -290,8 +289,8 @@ struct ClosedSyncTests {
         let state = ClosedRequestsSyncState(userID: "user", narrowWatermark: nil, wideWatermark: nil, lastNarrowSuccessAt: nil, lastWideSuccessAt: nil, isWideBaselineTrusted: true, requiresNarrowFullReconciliation: false, recordsBySysID: ["present": .init(requestNumber: "REQ-present", sysUpdatedAt: "2026-11-05 12:00:00", lastSeenAt: Date())])
         let existing = ClosedRequestsSnapshot(fileName: "test", importedAt: Date(), records: [record], syncState: state)
         let imported = SyncStoreHarness.importing(ClosedRequestsSnapshot(fileName: "old", importedAt: Date(), records: [older]), into: existing)
-        let context = SyncStoreHarness(snapshot: imported).beginClosedRequestsSync(userID: "user", scope: .narrow)!
-        try expect(context.knownVersionsBySysID["present"] != "2026-11-05 12:00:00", "A stale imported row retained the current server version and will never be repaired")
+        try expect(imported.syncState?.recordsBySysID["present"]?.sysUpdatedAt == "", "A stale imported row retained the current server version")
+        try expect(SyncStoreHarness(snapshot: imported).closedRequestsChangesScope(userID: "user", automatically: true) == nil, "An import triggered implicit reconciliation")
     }
 
     static func cappedPages() async throws {
@@ -305,13 +304,19 @@ struct ClosedSyncTests {
         let cursor = ClosedRequestsSyncCursor(updatedAt: "2026-11-05 18:05:11", sysID: "head")
         let state = ClosedRequestsSyncState(userID: "user", narrowWatermark: cursor, wideWatermark: nil, lastNarrowSuccessAt: Date(), lastWideSuccessAt: nil, isWideBaselineTrusted: false, requiresNarrowFullReconciliation: false, recordsBySysID: [:])
         let snapshot = ClosedRequestsSnapshot(fileName: "legacy", importedAt: Date(), records: [], syncState: state)
-        let context = SyncStoreHarness(snapshot: snapshot).beginClosedRequestsSync(userID: "user", scope: .wide)!
-        try expect(context.watermark == cursor, "Incomplete wide metadata restarted all historical requests")
+        let store = SyncStoreHarness(snapshot: snapshot)
+        try expect(store.beginClosedRequestsSync(userID: "user", scope: .wide) == nil, "A recent cursor was used for unverified history")
+        try expect(store.closedRequestsChangesScope(userID: "user", automatically: true) == .narrow, "Recent deltas stopped while history was unverified")
         var checked = snapshot
         checked.syncState?.wideWatermark = cursor
-        checked.syncState?.lastWideSuccessAt = Date()
+        let now = Date()
+        checked.syncState?.lastWideSuccessAt = now
         checked.syncState?.wideConditionRevision = ClosedRequestsArchiveQuery.revision
-        try expect(!SyncStoreHarness(snapshot: checked).shouldRunWideClosedRequestsSync(userID: "user"), "An untrusted historical baseline ignored the polling cooldown")
+        checked.syncState?.isWideBaselineTrusted = true
+        let verified = SyncStoreHarness(snapshot: checked)
+        try expect(verified.closedRequestsChangesScope(userID: "user", automatically: true, now: now) == nil, "History ignored its polling cooldown")
+        try expect(verified.closedRequestsChangesScope(userID: "user", automatically: true, now: now.addingTimeInterval(60)) == .wide, "History stopped receiving deltas")
+        try expect(verified.closedRequestsChangesScope(userID: "user", automatically: false, now: now) == .narrow, "Manual refresh skipped the recent delta")
     }
 
     static func serverDelta() async throws {
@@ -340,7 +345,7 @@ struct ClosedSyncTests {
         let state = ClosedRequestsSyncState(userID: "user", narrowWatermark: cursor, wideWatermark: nil, lastNarrowSuccessAt: Date(), lastWideSuccessAt: nil, isWideBaselineTrusted: false, requiresNarrowFullReconciliation: false, recordsBySysID: ["one": .init(requestNumber: "REQ-one", sysUpdatedAt: cursor.updatedAt, lastSeenAt: Date())])
         let store = SyncStoreHarness(snapshot: ClosedRequestsSnapshot(fileName: "test", importedAt: Date(), records: [record], syncState: state))
         SyncStoreHarness.persistedWrites = 0
-        let changes = try await store.synchronizeFromSimpleOne(SyncSimpleOneHarness(service: service(server)), scope: .narrow)
+        let changes = try await store.synchronizeFromSimpleOne(SyncSimpleOneHarness(service: service(server)), scope: .narrow, waitsForCurrentSync: false)
         try expect(changes == 0 && store.recordsRevision == 0, "Unchanged archive rebuilt the visible rows")
         try expect(SyncStoreHarness.persistedWrites == 0, "An unchanged poll rewrote the entire archive")
     }
@@ -358,18 +363,18 @@ struct ClosedSyncTests {
     @MainActor static func unseededWide() async throws {
         let server = FixtureServer(); server.filtersUpdates = true
         server.rows = [fixture("z"), fixture("a")]
-        server.versions["a"] = "2025-01-01 00:00:00"
         let state = ClosedRequestsSyncState(userID: "user", narrowWatermark: nil, wideWatermark: nil, lastNarrowSuccessAt: Date(), lastWideSuccessAt: nil, isWideBaselineTrusted: false, requiresNarrowFullReconciliation: false, recordsBySysID: [:])
         let store = SyncStoreHarness(snapshot: ClosedRequestsSnapshot(fileName: "legacy", importedAt: Date(), records: [], syncState: state))
-        try expect(store.shouldRunWideClosedRequestsSync(userID: "user"), "Empty recent scope prevented the historical head probe")
-        let changed = try await store.synchronizeFromSimpleOne(SyncSimpleOneHarness(service: service(server)), scope: .wide)
-        try expect(changed == 1 && store.snapshot?.records.map(\.requestNumber) == ["REQ-z"], "Unseeded polling must fetch its head cohort but not backfill old history")
-        try expect(store.snapshot?.syncState?.wideWatermark?.sysID == "z", "Unseeded polling never established delta tracking")
-        try expect(store.snapshot?.syncState?.isWideBaselineTrusted == false, "A head probe falsely established a complete baseline")
-        for (condition, pageSize) in zip(server.conditions, server.requestedPageSizes) where !condition.contains("sys_updated_at>=") {
-            try expect(pageSize == 1, "Unseeded polling requested unbounded historical pages")
+        let simpleOne = SyncSimpleOneHarness(service: service(server))
+        try await store.refreshClosedRequestsChanges(simpleOne, automatically: true)
+        do {
+            try await store.refreshClosedRequestsChanges(simpleOne)
+            throw TestFailure("Manual refresh did not ask for explicit recovery")
+        } catch let error as SimpleOneServiceError {
+            try expect(error.localizedDescription.contains("восстановите архив"), "Missing recovery instructions")
         }
-        try expect(!store.isSynchronizingClosedRequests, "Head polling left the loader active")
+        try expect(server.paths.isEmpty && store.snapshot?.records.isEmpty == true, "Unseeded refresh queried or changed the archive")
+        try expect(!store.isSynchronizingClosedRequests, "Unseeded refresh left the loader active")
     }
 
     static func oldRequestDelta() async throws {
@@ -381,47 +386,54 @@ struct ClosedSyncTests {
         try expect(batch.changes.first?.record?.requestNumber == "REQ-old", "Historical deltas were incorrectly limited by the request's closure date")
     }
 
-    @MainActor static func emptyWideHead() async throws {
-        let server = FixtureServer(); server.filtersUpdates = true
-        let simpleOne = SyncSimpleOneHarness(service: service(server))
-        let state = ClosedRequestsSyncState(userID: "user", narrowWatermark: nil, wideWatermark: nil, lastNarrowSuccessAt: Date(), lastWideSuccessAt: nil, isWideBaselineTrusted: false, requiresNarrowFullReconciliation: false, recordsBySysID: [:])
-        let store = SyncStoreHarness(snapshot: ClosedRequestsSnapshot(fileName: "legacy", importedAt: Date(), records: [], syncState: state))
-        let first = try await store.synchronizeFromSimpleOne(simpleOne, scope: .wide)
-        try expect(first == 0 && server.paths.count == 1, "An empty head triggered an archive scan")
-        try expect(!store.shouldRunWideClosedRequestsSync(userID: "user"), "An empty head ignored the polling cooldown")
-        try expect(store.shouldRunWideClosedRequestsSync(userID: "user", now: Date().addingTimeInterval(61)), "An empty head disabled future historical polling")
-        server.rows = [fixture("new-head")]
-        let later = try await store.synchronizeFromSimpleOne(simpleOne, scope: .wide)
-        try expect(later == 1 && store.snapshot?.records.first?.requestNumber == "REQ-new-head", "A later historical change stayed invisible")
+    @MainActor static func invalidatedArchive() async throws {
+        var snapshot = deltaSnapshot(verifiedHistory: true)
+        snapshot.syncState?.requiresNarrowFullReconciliation = true
+        snapshot.syncState?.wideConditionRevision = nil
+        let store = SyncStoreHarness(snapshot: snapshot)
+        try expect(store.closedRequestsChangesScope(userID: "user", automatically: true) == nil, "Invalidated archive was refreshed automatically")
+        try expect(store.closedRequestsChangesScope(userID: "user", automatically: false) == nil, "Routine manual refresh bypassed invalidation")
     }
 
     @MainActor static func verifiedEmptyArchive() async throws {
         let server = FixtureServer()
         server.filtersUpdates = true
-        let store = SyncStoreHarness(snapshot: ClosedRequestsSnapshot(fileName: "empty", importedAt: Date(), records: []))
-        await store.setClosedRequestsSyncBaseline(userID: "user", narrow: nil, wide: nil)
-        try expect(store.snapshot?.syncState?.isWideBaselineTrusted == true, "An empty verified export must establish a baseline")
+        var snapshot = deltaSnapshot(verifiedHistory: true)
+        snapshot.syncState?.wideWatermark = nil
+        snapshot.syncState?.lastWideSuccessAt = Date(timeIntervalSince1970: 1_760_000_000)
+        let store = SyncStoreHarness(snapshot: snapshot)
 
         server.rows = [fixture("z"), fixture("a")]
-        server.versions["a"] = "2025-01-01 00:00:00"
-        let updated = try await store.synchronizeFromSimpleOne(SyncSimpleOneHarness(service: service(server)), scope: .wide)
-        try expect(updated == 2, "The initial scan after an empty baseline missed a newly available closure")
+        server.versions["a"] = "2026-11-04 00:00:00"
+        let updated = try await store.synchronizeFromSimpleOne(SyncSimpleOneHarness(service: service(server)), scope: .wide, waitsForCurrentSync: false)
+        try expect(updated == 2, "The delta after an empty baseline missed a newly available closure")
+        try expect(server.conditions.contains { $0.contains("sys_updated_at>=") }, "An empty baseline triggered an unbounded delta")
     }
 
     @MainActor static func publishingLifecycle() async throws {
         let server = FixtureServer(); server.filtersUpdates = true
         let simpleOne = SyncSimpleOneHarness(service: service(server))
-        let state = ClosedRequestsSyncState(userID: "user", narrowWatermark: nil, wideWatermark: nil, lastNarrowSuccessAt: Date(), lastWideSuccessAt: nil, isWideBaselineTrusted: false, requiresNarrowFullReconciliation: false, recordsBySysID: [:])
-        let store = SyncStoreHarness(snapshot: ClosedRequestsSnapshot(fileName: "fixture", importedAt: Date(), records: [], syncState: state))
+        let store = SyncStoreHarness(snapshot: deltaSnapshot(verifiedHistory: true))
         let publisher = WorkStatisticsSyncCoordinator(); store.workStatistics = publisher
-        _ = try await store.synchronizeFromSimpleOne(simpleOne, scope: .wide)
+        _ = try await store.synchronizeFromSimpleOne(simpleOne, scope: .wide, waitsForCurrentSync: false)
         try expect(publisher.events == ["preflight", "dirty", "commit", "end"], "Automatic loop bypassed preflight or left a source pass active: \(publisher.events)")
         publisher.events = []
         let previousRequests = server.paths.count
         simpleOne.onUserLookup = { store.setVerifiedRefreshForTest(true) }
-        let raced = try await store.synchronizeFromSimpleOne(simpleOne, scope: .narrow)
+        let raced = try await store.synchronizeFromSimpleOne(simpleOne, scope: .narrow, waitsForCurrentSync: false)
         try expect(raced == 0 && publisher.events.isEmpty && server.paths.count == previousRequests, "An automatic sync resumed into an explicit baseline after user lookup")
         store.setVerifiedRefreshForTest(false)
+    }
+
+    static func deltaSnapshot(verifiedHistory: Bool = false) -> ClosedRequestsSnapshot {
+        let cursor = ClosedRequestsSyncCursor(updatedAt: "2026-11-03 12:00:00", sysID: "head")
+        let state = ClosedRequestsSyncState(
+            userID: "user", narrowWatermark: cursor, wideWatermark: verifiedHistory ? cursor : nil,
+            wideConditionRevision: ClosedRequestsArchiveQuery.revision,
+            lastNarrowSuccessAt: nil, lastWideSuccessAt: nil,
+            isWideBaselineTrusted: verifiedHistory, requiresNarrowFullReconciliation: false, recordsBySysID: [:]
+        )
+        return ClosedRequestsSnapshot(fileName: "fixture", importedAt: Date(), records: [], syncState: state)
     }
 
     static func benchmarkArchive(_ path: String) throws {
