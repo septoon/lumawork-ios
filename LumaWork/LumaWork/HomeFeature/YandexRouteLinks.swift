@@ -16,11 +16,12 @@ nonisolated enum YandexRouteLinks {
 
     private static func routePoints(from addresses: [String], coordinateOverrides: [AppleRouteCoordinate?]) -> [String]? {
         let points = addresses.indices.compactMap { index -> String? in
-            let address = addresses[index].normalizedAddressCommaSpacing()
+            let address = addresses[index].normalizedAddressStartingFromAlushta(forMap: true)
             guard !address.isEmpty else { return nil }
             if coordinateOverrides.indices.contains(index), let coordinate = coordinateOverrides[index], coordinate.isValid {
                 return "\(coordinate.latitude),\(coordinate.longitude)"
             }
+            if address.first?.isNumber == true { return address }
             return address.qualifiedRouteAddress()
         }
         return points.count >= 2 ? points : nil

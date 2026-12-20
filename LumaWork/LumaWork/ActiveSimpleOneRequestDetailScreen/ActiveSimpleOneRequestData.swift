@@ -259,7 +259,10 @@ struct ActiveSimpleOneRequestData {
             record.address,
             tableValue("Адрес установки терминала"),
             infoValue("Адрес установки терминала"),
-            infoValue("Адрес ТСП")
+            tableValue("Адрес ТСП"),
+            infoValue("Адрес ТСП"),
+            tableValue("Адрес"),
+            infoValue("Адрес")
         ]).normalizedAddressStartingFromAlushta()
     }
 

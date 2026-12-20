@@ -1,26 +1,101 @@
 import Foundation
 
+nonisolated private struct Locality: Decodable {
+    let oktmo, region, name, nameKey, municipality, adminCenter: String
+
+    static let byName: [String: [Locality]] = {
+        struct Directory: Decodable { let localities: [Locality] }
+        guard let url = Bundle.main.url(forResource: "crimea-localities", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let directory = try? JSONDecoder().decode(Directory.self, from: data) else { return [:] }
+        var index = [String: [String: Locality]]()
+        for entry in directory.localities {
+            for alias in [entry.name, entry.nameKey] {
+                index[key(alias), default: [:]][entry.oktmo] = entry
+            }
+        }
+        return index.mapValues { Array($0.values) }
+    }()
+
+    static func key(_ text: String) -> String {
+        text.lowercased().replacingOccurrences(of: "ё", with: "е")
+    }
+
+    static func district(_ text: String) -> String {
+        guard text.range(of: #"(?:^|\s)(округ|район|р-н|г\.о\.)(?:\s|$)"#, options: [.regularExpression, .caseInsensitive]) != nil else {
+            return key(text)
+        }
+        return key(text).replacingOccurrences(of: #"(?:^|\s)(?:муниципальный|городской|округ|район|р-н|г\.о\.|город-курорт|город)(?=\s|$)"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+}
+
 extension String {
     nonisolated private static let routeCities = ["Алушта", "Ялта", "Севастополь", "Симферополь", "Джанкой"]
 
-    nonisolated func normalizedAddressStartingFromAlushta() -> String {
-        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let firstMatchedRange = Self.routeCities
-            .compactMap { city in
-                trimmed.range(of: city, options: [.caseInsensitive])
+    nonisolated func normalizedAddressStartingFromAlushta(forMap: Bool = false) -> String {
+        let parts = split(separator: ",").map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+            .filter { !$0.isEmpty }
+        var region: String?
+        var district: String?
+        var center: String?
+        var result: String?
+        var mapRegion: String?
+        var tail = 0
+        for (i, part) in parts.enumerated() {
+            let raw = Locality.key(part)
+            if raw.range(of: #"^\d{6}$"#, options: .regularExpression) != nil || ["россия", "рф"].contains(raw) { continue }
+            if ["республика крым", "крым", "респ. крым", "респ крым", "крым респ"].contains(raw) {
+                region = "крым"
+                continue
             }
-            .min { lhs, rhs in
-                lhs.lowerBound < rhs.lowerBound
+            let key = raw.replacingOccurrences(of: #"^(?:(?:г|с|п|пгт|пос)\.\s*|(?:город|г|село|с|п|пгт|поселок|пос)\s+)"#, with: "", options: .regularExpression)
+            if key == "севастополь" {
+                region = key
+                result = "Севастополь"
+                tail = i + 1
+                continue
             }
-
-        guard let cityRange = firstMatchedRange else {
-            return trimmed
+            if raw.hasPrefix("ул.") || raw.hasPrefix("ул ") || raw.hasPrefix("улица ") { break }
+            let area = Locality.district(raw)
+            if area != raw {
+                district = area
+                continue
+            }
+            // A district may also follow the settlement, before the street.
+            let next = i + 1 < parts.count ? Locality.key(parts[i + 1]) : ""
+            let nextArea = Locality.district(next)
+            let follows = nextArea != next && !next.hasPrefix("ул")
+            let areaKey = follows ? nextArea : district
+            // Only whole components in the locality prefix can match. Keep the remaining suffix intact.
+            let candidates = (Locality.byName[key] ?? []).filter { entry in
+                (region == nil || Locality.key(entry.region) == region) &&
+                (areaKey == nil || Locality.district(entry.municipality) == areaKey) &&
+                (center == nil || Locality.key(entry.adminCenter) == center)
+            }
+            if candidates.count == 1, let entry = candidates.first {
+                center = Locality.key(entry.adminCenter)
+                result = center == key ? entry.name : "\(entry.adminCenter), \(entry.name)"
+                tail = i + (follows ? 2 : 1)
+                if center != key {
+                    mapRegion = entry.region
+                    break
+                }
+                if entry.region == "Севастополь" { mapRegion = entry.region }
+            } else if Locality.byName[next]?.contains(where: { Locality.key($0.adminCenter) == key }) == true {
+                // The following settlement identifies an otherwise ambiguous administrative center.
+                center = key
+            } else if let city = Self.routeCities.first(where: { Locality.key($0) == key }) {
+                center = key
+                result = city
+                tail = i + 1
+            } else {
+                break
+            }
         }
-
-        return String(trimmed[cityRange.lowerBound...])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .normalizedAddressCommaSpacing()
+        guard let result else { return parts.joined(separator: ", ") }
+        let prefix = forMap ? [mapRegion, result].compactMap { $0 } : [result]
+        return (prefix + parts.dropFirst(tail)).joined(separator: ", ")
     }
 
     nonisolated func normalizedAddressCommaSpacing() -> String {
@@ -86,5 +161,23 @@ extension String {
     nonisolated var routeCoordinateKey: String {
         qualifiedAppleRouteAddress().lowercased(with: Locale(identifier: "ru_RU"))
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+    }
+}
+
+extension String {
+    nonisolated var yandexMapsURL: URL? {
+        let trimmedAddress = normalizedAddressStartingFromAlushta(forMap: true)
+        guard !trimmedAddress.isEmpty else { return nil }
+
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "yandex.ru"
+        components.path = "/maps/"
+        components.queryItems = [
+            URLQueryItem(name: "text", value: trimmedAddress),
+            URLQueryItem(name: "z", value: "16")
+        ]
+
+        return components.url
     }
 }

@@ -99,7 +99,7 @@ struct SimpleOneRequestDetailScreen: View {
                         AppStatRow(title: "Контактное лицо", value: contactPersonText)
                     }
                     if !addressText.isEmpty {
-                        AppStatRow(title: "Адрес", value: normalizedAddress(addressText))
+                        AppStatRow(title: "Адрес", value: normalizedAddress(addressText), isRequestAddress: true)
                     }
                     if !merchantTINText.isEmpty {
                         detailTextRow(

@@ -307,12 +307,12 @@ struct ActiveSimpleOneRequestDetailScreen: View {
                     value: field.value,
                     isLinkLike: field.isLinkLike || opensYandexMaps,
                     action: opensYandexMaps
-                        ? { openYandexMaps(for: field.value) }
+                        ? { AppClipboard.copy(field.value, message: "Адрес скопирован") }
                         : opensCompanyLookup ? { openCompanyLookup(for: field.value) } : nil,
-                    longPressAction: opensCompanyLookup ? {
+                    longPressAction: opensYandexMaps ? { openYandexMaps(for: field.value) } : opensCompanyLookup ? {
                         AppClipboard.copy(field.value, message: "ИНН скопирован")
                     } : nil,
-                    accessibilityHint: opensCompanyLookup
+                    accessibilityHint: opensYandexMaps ? "Коснитесь, чтобы скопировать адрес. Удерживайте, чтобы открыть Яндекс Карты." : opensCompanyLookup
                         ? "Коснитесь, чтобы открыть данные организации. Удерживайте, чтобы скопировать ИНН."
                         : ""
                 )
@@ -404,19 +404,7 @@ struct ActiveSimpleOneRequestDetailScreen: View {
     }
 
     private func openYandexMaps(for address: String) {
-        let trimmedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedAddress.isEmpty else { return }
-
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = "yandex.ru"
-        components.path = "/maps/"
-        components.queryItems = [
-            URLQueryItem(name: "text", value: trimmedAddress),
-            URLQueryItem(name: "z", value: "16")
-        ]
-
-        guard let url = components.url else { return }
+        guard let url = address.yandexMapsURL else { return }
         AppHaptics.trigger()
         browserDestination = SimpleOneBrowserDestination(url: url, authKey: nil, title: "Яндекс Карты")
     }

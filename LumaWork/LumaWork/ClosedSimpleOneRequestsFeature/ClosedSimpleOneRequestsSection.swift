@@ -439,11 +439,7 @@ struct ClosedSimpleOneRequestsSection: View {
             Text("Адрес")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(AppTheme.mutedTint)
-            AppSelectableText(
-                text: address,
-                textStyle: .subheadline,
-                weight: .semibold
-            )
+            AppSelectableText.requestAddress(address)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

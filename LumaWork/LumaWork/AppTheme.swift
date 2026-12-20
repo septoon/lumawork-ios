@@ -518,10 +518,26 @@ struct AppSectionHeader: View {
     }
 }
 
+extension AppSelectableText {
+    static func requestAddress(_ address: String, alignment: NSTextAlignment = .left) -> AppSelectableText {
+        AppSelectableText(
+            text: address, textStyle: .subheadline, weight: .semibold, color: AppTheme.ink,
+            textAlignment: alignment,
+            onTap: { AppClipboard.copy(address, message: "Адрес скопирован") },
+            onLongPress: {
+                guard let url = address.yandexMapsURL else { return }
+                AppHaptics.trigger()
+                UIApplication.shared.open(url)
+            }
+        )
+    }
+}
+
 struct AppStatRow: View {
     let title: String
     let value: String
     var accent: Color = AppTheme.ink
+    var isRequestAddress = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
@@ -529,13 +545,16 @@ struct AppStatRow: View {
                 .font(.subheadline)
                 .foregroundStyle(AppTheme.mutedTint)
             Spacer(minLength: 12)
-            AppSelectableText(
-                text: value,
-                textStyle: .subheadline,
-                weight: .semibold,
-                color: accent,
-                textAlignment: .right
-            )
+            Group {
+                if isRequestAddress {
+                    AppSelectableText.requestAddress(value, alignment: .right)
+                } else {
+                    AppSelectableText(
+                        text: value, textStyle: .subheadline, weight: .semibold,
+                        color: accent, textAlignment: .right
+                    )
+                }
+            }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .serialNumberBarcode(
                 value: value,

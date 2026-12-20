@@ -75,6 +75,13 @@ nonisolated struct SimpleOneRequestRecord: Codable, Hashable, Identifiable, Send
     }
 
     var searchText: String {
+        let value = address.isEmpty ? tableFields?.first(where: {
+            ["Адрес установки терминала", "Адрес ТСП", "Адрес"].contains($0.key)
+        })?.value ?? "" : address
+        return searchText(address: value)
+    }
+
+    func searchText(address: String) -> String {
         let primaryValues: [String] = [
             number,
             incomingNumber,
@@ -89,7 +96,7 @@ nonisolated struct SimpleOneRequestRecord: Codable, Hashable, Identifiable, Send
             clientServiceParent ?? "",
             clientService ?? "",
             requestType,
-            address,
+            address.normalizedAddressStartingFromAlushta(),
             customer,
             deadline,
             resolvedAt,

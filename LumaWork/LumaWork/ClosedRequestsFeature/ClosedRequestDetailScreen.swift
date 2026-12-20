@@ -82,7 +82,7 @@ struct ClosedRequestDetailScreen: View {
                         AppStatRow(title: "Контактное лицо", value: contactPerson)
                     }
                     if !record.address.isEmpty {
-                        AppStatRow(title: "Адрес", value: normalizedAddress(record.address))
+                        AppStatRow(title: "Адрес", value: normalizedAddress(record.address), isRequestAddress: true)
                     }
                     if !merchantTINText.isEmpty {
                         AppStatRow(title: "ИНН ТСП", value: merchantTINText)

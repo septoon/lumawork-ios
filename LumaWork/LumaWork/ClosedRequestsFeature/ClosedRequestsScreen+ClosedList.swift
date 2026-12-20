@@ -103,11 +103,8 @@ extension ClosedRequestsScreen {
                 .foregroundStyle(AppTheme.mutedTint)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-            Text(address)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(AppTheme.ink)
-                .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            AppSelectableText.requestAddress(address)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

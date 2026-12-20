@@ -115,7 +115,7 @@ extension ClosedRequestsScreen {
             isOverdue: record.isOverdue,
             registeredSortDate: record.registeredDate,
             deadlineSortDate: record.deadlineDate,
-            searchText: record.searchText,
+            searchText: record.searchText(address: address),
             matchingStatusFilters: isStatusRefreshing
                 ? Set(ActiveRequestsStatusFilter.allCases)
                 : Set(ActiveRequestsStatusFilter.allCases.filter { $0.contains(status: statusText) })
@@ -208,7 +208,7 @@ extension ClosedRequestsScreen {
                 }
                 simpleOneCardInfoRow(title: "Заказчик", value: cardValue(item.customer), usesSelectableText: usesSelectableText)
                 if !item.address.isEmpty {
-                    simpleOneCardAddressRow(normalizedAddress(item.address), usesSelectableText: usesSelectableText)
+                    cardAddressRow(normalizedAddress(item.address))
                 } else {
                     simpleOneCardInfoRow(title: "Адрес", value: cardValue(item.address), usesSelectableText: usesSelectableText)
                 }
@@ -315,24 +315,6 @@ extension ClosedRequestsScreen {
             )
             .frame(maxWidth: .infinity, alignment: .trailing)
             .layoutPriority(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    func simpleOneCardAddressRow(_ address: String, usesSelectableText: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Адрес")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(AppTheme.mutedTint)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-            simpleOneCardText(
-                address,
-                textStyle: .subheadline,
-                weight: .semibold,
-                usesSelectableText: usesSelectableText
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

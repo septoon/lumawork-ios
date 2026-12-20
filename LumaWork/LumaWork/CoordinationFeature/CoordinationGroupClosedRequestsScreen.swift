@@ -269,7 +269,7 @@ struct CoordinationGroupClosedRequestsScreen: View {
                 if !record.address.isEmpty, item.typeKey != "returnequip" {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Адрес").foregroundStyle(AppTheme.mutedTint)
-                        Text(display.normalizedAddress).foregroundStyle(AppTheme.ink)
+                        AppSelectableText.requestAddress(display.normalizedAddress)
                     }
                     .font(.subheadline.weight(.semibold))
                 }

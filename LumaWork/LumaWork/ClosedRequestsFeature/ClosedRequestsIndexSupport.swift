@@ -120,12 +120,13 @@ nonisolated enum ClosedRequestsIndexBuilder {
                     + [dayTitleFormatter.string(from: date), dayCaptionFormatter.string(from: date)])
                     .joined(separator: "\n")
             } ?? effectiveTime
+            let displayAddress = record.address.normalizedAddressStartingFromAlushta()
             let searchText = [
                 record.requestNumber,
                 record.shortDescription,
                 record.customer,
                 record.contactPerson,
-                record.address,
+                displayAddress,
                 record.terminalID,
                 record.incomingNumber,
                 record.engineerName,
@@ -158,7 +159,7 @@ nonisolated enum ClosedRequestsIndexBuilder {
                 statusText: statusText,
                 closedAtText: closedAtText,
                 timeTitle: timeTitle,
-                normalizedAddress: record.address.normalizedAddressStartingFromAlushta(),
+                normalizedAddress: displayAddress,
                 dayKey: dayKey,
                 dayTitle: dayTitle,
                 dayCaption: dayCaption,

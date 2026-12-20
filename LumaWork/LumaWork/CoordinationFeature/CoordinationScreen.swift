@@ -1016,7 +1016,7 @@ private struct CoordinationRequestRow: View {
         )
         let address = record.address
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .normalizedAddressCommaSpacing()
+            .normalizedAddressStartingFromAlushta()
         let terminalIDText = terminalID.isEmpty ? (isLoadingDetails ? "загрузка…" : "—") : terminalID
         let installedSerialText = installedSerial.isEmpty ? (isLoadingDetails ? "загрузка…" : "—") : installedSerial
         let dismantledSerialText = dismantledSerial.isEmpty
@@ -1116,12 +1116,12 @@ private struct CoordinationRequestRow: View {
 
             if !address.isEmpty {
                 Divider()
-                CoordinationRequestCompactField(
-                    systemName: "mappin.and.ellipse",
-                    label: "Адрес",
-                    value: address,
-                    lineLimit: 2
-                )
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Label("Адрес", systemImage: "mappin.and.ellipse")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.mutedTint)
+                    AppSelectableText.requestAddress(address)
+                }
                 .padding(.top, 10)
             }
         }

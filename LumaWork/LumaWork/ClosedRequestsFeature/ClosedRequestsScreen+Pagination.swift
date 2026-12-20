@@ -206,6 +206,7 @@ extension ClosedRequestsScreen {
         let timeText = closedRequestTimeText(for: record)
         let statusText = closedRequestStatusText(for: record)
         let date = closedAtDate(timeText.value)
+        let displayAddress = record.address.normalizedAddressStartingFromAlushta()
         return ClosedRequestListItem(
             record: record,
             date: date,
@@ -213,7 +214,7 @@ extension ClosedRequestsScreen {
             statusText: statusText,
             closedAtText: formatClosedAt(timeText.value),
             timeTitle: timeText.title,
-            normalizedAddress: normalizedAddress(record.address),
+            normalizedAddress: displayAddress,
             dayKey: closedRequestDayKey(for: date, fallback: timeText.value),
             dayTitle: closedRequestDayTitle(for: date, fallback: timeText.value),
             dayCaption: closedRequestDayCaption(for: date),
@@ -222,7 +223,7 @@ extension ClosedRequestsScreen {
                 record.shortDescription,
                 record.customer,
                 record.contactPerson,
-                record.address,
+                displayAddress,
                 record.terminalID,
                 record.incomingNumber,
                 record.engineerName,
