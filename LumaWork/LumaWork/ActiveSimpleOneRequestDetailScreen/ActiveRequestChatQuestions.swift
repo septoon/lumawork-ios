@@ -12,30 +12,12 @@ enum ActiveRequestChatQuestions {
 }
 
 extension ActiveSimpleOneRequestData {
-    var isFiscalPOS: Bool {
-        normalizedTerminalType == "fiscal_pos"
-    }
-
-    var isUniversalPOS: Bool {
-        normalizedTerminalType == "universal_pos"
-    }
-
     var shouldShowChatQuestions: Bool {
-        isFiscalPOS || isUniversalPOS
-    }
-
-    private var normalizedTerminalType: String {
-        let rawType = fields(for: .install)
-            .first { field in
-                field.title?.trimmingCharacters(in: .whitespacesAndNewlines) == "Тип терминала:"
-            }?
-            .value
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
-        return rawType.folding(
+        let type = installType.folding(
             options: [.caseInsensitive, .diacriticInsensitive],
             locale: Locale(identifier: "ru_RU")
         )
+        return type == "fiscal_pos" || type == "universal_pos"
     }
 
     var kaAndPinMessage: String {

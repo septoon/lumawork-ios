@@ -92,6 +92,12 @@ nonisolated enum ClosedRequestsIndexBuilder {
         ]
         let calendar = Calendar.autoupdatingCurrent
 
+        let searchKeys = [
+            "ИНН ТСП", "Оборудование POS", "Серийный номер демонтируемого ТО",
+            "Серийный номер установленного ФН", "Использованный код активации тарифа ОФД",
+            "Использованная SIM карта"
+        ].map(normalizedInfoKey)
+
         return records.map { record in
             let requestType = localizedRequestType(record.requestType)
             let isReturnEquipment = isReturnEquipment(record.requestType)
@@ -121,7 +127,16 @@ nonisolated enum ClosedRequestsIndexBuilder {
                     .joined(separator: "\n")
             } ?? effectiveTime
             let displayAddress = record.address.normalizedAddressStartingFromAlushta()
-            let searchText = [
+            let info = Dictionary(
+                record.infoFields.lazy.map { (normalizedInfoKey($0.key), $0.value) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let infoValues = searchKeys.compactMap { key -> String? in
+                guard let value = info[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !value.isEmpty else { return nil }
+                return value
+            }
+            let searchFields = [
                 record.requestNumber,
                 record.shortDescription,
                 record.customer,
@@ -140,17 +155,12 @@ nonisolated enum ClosedRequestsIndexBuilder {
                 statusText,
                 effectiveTime,
                 closedAtText,
-                dateSearchText,
-                infoValue("ИНН ТСП", in: record),
-                infoValue("Оборудование POS", in: record),
-                infoValue("Серийный номер демонтируемого ТО", in: record),
-                infoValue("Серийный номер установленного ФН", in: record),
-                infoValue("Использованный код активации тарифа ОФД", in: record),
-                infoValue("Использованная SIM карта", in: record)
+                dateSearchText
             ]
             .compactMap { $0 }
-            .joined(separator: "\n")
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            let searchText = (searchFields + infoValues)
+                .joined(separator: "\n")
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
 
             let item = ClosedRequestPreparedListItem(
                 record: record,
@@ -214,15 +224,6 @@ nonisolated enum ClosedRequestsIndexBuilder {
         case "closed": return "Закрыта"
         default: return status.isEmpty ? "Закрыта" : status
         }
-    }
-
-    private static func infoValue(_ key: String, in record: ClosedRequestRecord) -> String? {
-        let normalizedKey = normalizedInfoKey(key)
-        let value = record.infoFields
-            .first { normalizedInfoKey($0.key) == normalizedKey }?
-            .value
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return value?.isEmpty == false ? value : nil
     }
 
     private static func normalizedInfoKey(_ raw: String) -> String {

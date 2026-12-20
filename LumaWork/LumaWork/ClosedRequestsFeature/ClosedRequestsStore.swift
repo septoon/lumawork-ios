@@ -1318,7 +1318,7 @@ final class ClosedRequestsStore {
         owner.directory.appendingPathComponent("closed.json")
     }
 
-    nonisolated private static func inclusiveDayBounds(
+    nonisolated static func inclusiveDayBounds(
         from startDate: Date,
         through endDate: Date
     ) -> (start: Date, endExclusive: Date) {

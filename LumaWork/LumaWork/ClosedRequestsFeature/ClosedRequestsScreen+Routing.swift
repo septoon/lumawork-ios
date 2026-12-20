@@ -313,50 +313,41 @@ extension ClosedRequestsScreen {
 
     func closedRequestDetailFields(from record: ClosedRequestRecord, statusText: String) -> [ClosedRequestInfoField] {
         var fields = record.infoFields
-        appendDetailField("МК Статус", statusText, to: &fields)
-        appendDetailField("Код статуса", record.rawStatus ?? "", to: &fields)
-        appendDetailField("Время создания в МК", firstNonEmpty([record.registeredAt, record.closedAt]), to: &fields)
-        appendDetailField("Тип заявки", record.requestType, to: &fields)
-        appendDetailField("Заказчик", record.customer, to: &fields)
-        appendDetailField("Kонтактное лицо", record.contactPerson ?? "", to: &fields)
-        appendDetailField("Номер телефона ТСП", record.contactPhone ?? "", to: &fields)
-        appendDetailField("Адрес установки терминала", record.address, to: &fields)
-        appendDetailField("ИНН ТСП", record.merchantTIN ?? "", to: &fields)
-        appendDetailField("ID терминал", record.terminalID, to: &fields)
-        appendDetailField("Код закрытия", record.closureCode ?? "", to: &fields)
-        appendDetailField("Решение", record.resolution ?? "", to: &fields)
-        appendDetailField("Оборудование POS", record.posEquipment ?? "", to: &fields)
-        appendDetailField("Серийный номер демонтируемого ТО", record.dismantledEquipmentSerialNumber ?? "", to: &fields)
-        appendDetailField("Серийный номер установленного ФН", record.installedFiscalStorageSerialNumber ?? "", to: &fields)
-        appendDetailField("Использованный код активации тарифа ОФД", record.ofdTariffActivationCode ?? "", to: &fields)
-        appendDetailField("Использованная SIM карта", record.usedSIMCard ?? "", to: &fields)
-        appendDetailField("Доп. информация", record.engineerComment, to: &fields)
-        appendDetailField("Предельный срок СУТС", record.deadline ?? "", to: &fields)
-        appendDetailField("Время выполнения", record.completedAt ?? "", to: &fields)
-        appendDetailField("Дата закрытия в МК", record.closedInMulticardAt ?? "", to: &fields)
-        appendDetailField("Доп. информация", record.additionalInformation ?? "", to: &fields)
-        return fields
-    }
-
-    func appendDetailField(_ key: String, _ value: String, to fields: inout [ClosedRequestInfoField]) {
-        let trimmedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedValue.isEmpty else { return }
-        let normalizedKey = key
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "ru_RU"))
-        if fields.contains(where: {
-            $0.key
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .components(separatedBy: .whitespacesAndNewlines)
+        func normalizedKey(_ key: String) -> String {
+            key.components(separatedBy: .whitespacesAndNewlines)
                 .filter { !$0.isEmpty }
                 .joined(separator: " ")
-                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "ru_RU")) == normalizedKey
-        }) {
-            return
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "ru_RU"))
         }
-        fields.append(ClosedRequestInfoField(key: key, value: trimmedValue))
+        var keys = Set(fields.map { normalizedKey($0.key) })
+        func appendDetailField(_ key: String, _ value: String) {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, keys.insert(normalizedKey(key)).inserted else { return }
+            fields.append(ClosedRequestInfoField(key: key, value: trimmed))
+        }
+
+        appendDetailField("МК Статус", statusText)
+        appendDetailField("Код статуса", record.rawStatus ?? "")
+        appendDetailField("Время создания в МК", firstNonEmpty([record.registeredAt, record.closedAt]))
+        appendDetailField("Тип заявки", record.requestType)
+        appendDetailField("Заказчик", record.customer)
+        appendDetailField("Kонтактное лицо", record.contactPerson ?? "")
+        appendDetailField("Номер телефона ТСП", record.contactPhone ?? "")
+        appendDetailField("Адрес установки терминала", record.address)
+        appendDetailField("ИНН ТСП", record.merchantTIN ?? "")
+        appendDetailField("ID терминал", record.terminalID)
+        appendDetailField("Код закрытия", record.closureCode ?? "")
+        appendDetailField("Решение", record.resolution ?? "")
+        appendDetailField("Оборудование POS", record.posEquipment ?? "")
+        appendDetailField("Серийный номер демонтируемого ТО", record.dismantledEquipmentSerialNumber ?? "")
+        appendDetailField("Серийный номер установленного ФН", record.installedFiscalStorageSerialNumber ?? "")
+        appendDetailField("Использованный код активации тарифа ОФД", record.ofdTariffActivationCode ?? "")
+        appendDetailField("Использованная SIM карта", record.usedSIMCard ?? "")
+        appendDetailField("Доп. информация", record.engineerComment)
+        appendDetailField("Предельный срок СУТС", record.deadline ?? "")
+        appendDetailField("Время выполнения", record.completedAt ?? "")
+        appendDetailField("Дата закрытия в МК", record.closedInMulticardAt ?? "")
+        appendDetailField("Доп. информация", record.additionalInformation ?? "")
+        return fields
     }
 }

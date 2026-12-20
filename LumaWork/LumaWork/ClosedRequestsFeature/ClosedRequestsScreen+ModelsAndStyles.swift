@@ -24,8 +24,12 @@ extension ClosedRequestsScreen {
         let information: String
         let statusText: String
         let isStatusRefreshing: Bool
-        let slaStatusText: String?
-        let isOverdue: Bool
+        var slaStatusText: String? {
+            deadlineSortDate.map { SimpleOneRequestRecord.slaStatusText(for: $0.timeIntervalSinceNow) }
+        }
+        var isOverdue: Bool {
+            record.source == .active && (deadlineSortDate.map { $0 < Date() } ?? false)
+        }
         let registeredSortDate: Date?
         let deadlineSortDate: Date?
         let searchText: String

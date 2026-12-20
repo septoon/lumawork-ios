@@ -44,5 +44,23 @@ import Foundation
             precondition(SimpleOneRequestRecord.slaStatusText(for: interval) == expected)
         }
         print("Request SLA: 5 duration cases, 4 boundaries and missing deadline passed")
+
+        record.tableFields = [
+            .init(key: "  МК   статус ", value: " Ожидание "),
+            .init(key: "МК Статус", value: "Другой статус"),
+            .init(key: "ID терминал", value: "null"),
+            .init(key: "Оборудование POS", value: "Информация отсутствует")
+        ]
+        record.description = "ID терминал: T1<br>Оборудование POS: 1234<br>Тип устанавливаемого ТО: universal_pos"
+        record.additionalInformation = "Тип устанавливаемого ТО: intel_pin\nИНН ТСП: 0011223344"
+        let detail = ActiveSimpleOneRequestData(record: record)
+        precondition(detail.multicardStatusText == "Ожидание")
+        precondition(detail.terminalID.isEmpty)
+        precondition(!detail.fields(for: .install).contains { $0.title == "S/N терминала:" })
+        precondition(detail.installType == "universal_pos")
+        precondition(detail.fields(for: .client).contains { $0.value == "0011223344" })
+        record.description = ""
+        precondition(ActiveSimpleOneRequestData(record: record).shouldShowEvotorDrivers)
+        print("Request details: duplicate labels, placeholders, source priority and record refresh passed")
     }
 }

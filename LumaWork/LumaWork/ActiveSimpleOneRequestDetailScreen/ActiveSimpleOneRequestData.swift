@@ -52,17 +52,29 @@ struct ActiveSimpleOneField: Identifiable {
 
 struct ActiveSimpleOneRequestData {
     let record: SimpleOneRequestRecord
-    private let allFields: [ClosedRequestInfoField]
+    private let tableValues: [String: String]
+    private let infoValues: [String: String]
 
     init(record: SimpleOneRequestRecord) {
         self.record = record
 
-        var fields = record.tableFields ?? []
-        fields.append(contentsOf: Self.parsedFields(from: record.description))
-        if let additionalInformation = record.additionalInformation {
-            fields.append(contentsOf: Self.parsedFields(from: additionalInformation))
+        // Preserve the first occurrence, even when it is empty or a placeholder.
+        var values: [String: String] = [:]
+        func append(_ fields: [ClosedRequestInfoField]) {
+            for field in fields {
+                let key = Self.normalizedLabel(field.key)
+                if values[key] == nil {
+                    values[key] = field.value.nilIfMeaningless ?? ""
+                }
+            }
         }
-        self.allFields = fields
+        append(record.tableFields ?? [])
+        tableValues = values
+        append(Self.parsedFields(from: record.description))
+        if let additionalInformation = record.additionalInformation {
+            append(Self.parsedFields(from: additionalInformation))
+        }
+        infoValues = values
     }
 
     var requestNumber: String {
@@ -296,7 +308,7 @@ struct ActiveSimpleOneRequestData {
         ])
     }
 
-    private var installType: String {
+    var installType: String {
         localizedTerminalType(firstMeaningful([
             infoValue("Тип устанавливаемого ТО"),
             tableValue("Тип устанавливаемого ТО"),
@@ -441,20 +453,11 @@ struct ActiveSimpleOneRequestData {
     }
 
     private func tableValue(_ key: String) -> String {
-        value(for: key, in: record.tableFields ?? [])
+        tableValues[Self.normalizedLabel(key)] ?? ""
     }
 
     private func infoValue(_ key: String) -> String {
-        value(for: key, in: allFields)
-    }
-
-    private func value(for key: String, in fields: [ClosedRequestInfoField]) -> String {
-        let normalizedKey = normalizedLabel(key)
-        return fields
-            .first { normalizedLabel($0.key) == normalizedKey }?
-            .value
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .nilIfMeaningless ?? ""
+        infoValues[Self.normalizedLabel(key)] ?? ""
     }
 
     private func field(_ title: String?, _ value: String, isLinkLike: Bool = false) -> ActiveSimpleOneField {
@@ -476,7 +479,8 @@ struct ActiveSimpleOneRequestData {
     }
 
     private static func parsedFields(from raw: String) -> [ClosedRequestInfoField] {
-        normalizedInfoText(raw)
+        guard raw.contains(":") else { return [] }
+        return normalizedInfoText(raw)
             .split(whereSeparator: \.isNewline)
             .compactMap { rawLine -> ClosedRequestInfoField? in
                 let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -536,9 +540,7 @@ struct ActiveSimpleOneRequestData {
     }
 
     private func firstMeaningful(_ values: [String?]) -> String {
-        values
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfMeaningless }
-            .first { !$0.isEmpty } ?? ""
+        values.lazy.compactMap { $0?.nilIfMeaningless }.first ?? ""
     }
 
     private func joinedTerminalIDs(_ values: [String]) -> String {
@@ -556,7 +558,7 @@ struct ActiveSimpleOneRequestData {
             .joined(separator: ", ")
     }
 
-    private func normalizedLabel(_ raw: String) -> String {
+    private static func normalizedLabel(_ raw: String) -> String {
         raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "Cерийный", with: "Серийный")

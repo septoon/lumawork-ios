@@ -97,12 +97,12 @@ struct ActiveRequestDisclosureCard<Content: View>: View {
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(ActiveRequestStyle.cardFill)
+                .shadow(color: ActiveRequestStyle.cardShadow, radius: 5, x: 0, y: 2)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(ActiveRequestStyle.cardStroke, lineWidth: 1)
         )
-        .shadow(color: ActiveRequestStyle.cardShadow, radius: 5, x: 0, y: 2)
     }
 }
 

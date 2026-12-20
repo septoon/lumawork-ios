@@ -39,6 +39,8 @@ struct ClosedRequestsScreen: View {
     @State var exportDocument = XLSXExportDocument()
     @State var exportFileName = "Инженер.xlsx"
     @State var selectedRequestRoute: RequestDetailRoute?
+    @State var indexedRevision: UInt64?
+    @State var indexedDay: Date?
     @State var searchEntries: [SearchEntry] = []
     @State var closedRequestsCache: [ClosedRequestRecord] = []
     @State var filteredRecordsCache: [ClosedRequestListItem] = []
@@ -78,8 +80,9 @@ struct ClosedRequestsScreen: View {
     }
 
     var body: some View {
+        let isAuthorized = simpleOneStore.isAuthorized
         AppScreen(scrollResetID: scrollResetID, fixedTopContent: {
-            if simpleOneStore.isAuthorized {
+            if isAuthorized {
                 switch requestsMode {
                 case .active:
                     activeRequestsHeader
@@ -110,14 +113,14 @@ struct ClosedRequestsScreen: View {
                 }
             }
         }) {
-            requestsScreenContent
+            requestsScreenContent(isAuthorized: isAuthorized)
         }
         .navigationTitle("Заявки")
         .navigationBarTitleDisplayMode(.inline)
         .appNativeSearch(
             text: $searchText,
             prompt: bottomSearchPrompt,
-            isEnabled: simpleOneStore.isAuthorized
+            isEnabled: isAuthorized
         )
         .scrollBounceBehavior(.always, axes: .vertical)
         .refreshable {
@@ -149,7 +152,7 @@ struct ClosedRequestsScreen: View {
                     } label: {
                         Label("Обновить SimpleOne", systemImage: "arrow.clockwise")
                     }
-                    .disabled(simpleOneStore.isLoading || !simpleOneStore.isAuthorized || store.isRefreshingVerifiedArchive)
+                    .disabled(simpleOneStore.isLoading || !isAuthorized || store.isRefreshingVerifiedArchive)
 
                     Button {
                         Task {
@@ -158,7 +161,7 @@ struct ClosedRequestsScreen: View {
                     } label: {
                         Label("Обновить закрытые из SimpleOne", systemImage: "arrow.clockwise")
                     }
-                    .disabled(!simpleOneStore.isAuthorized || store.isImporting || store.isSynchronizingClosedRequests || store.isRefreshingVerifiedArchive)
+                    .disabled(!isAuthorized || store.isImporting || store.isSynchronizingClosedRequests || store.isRefreshingVerifiedArchive)
 
                     Button {
                         archiveRecoverySession = store.archiveSessionRevision
@@ -192,7 +195,7 @@ struct ClosedRequestsScreen: View {
                         Label("Комментарий", systemImage: "text.bubble")
                     }
 
-                    if simpleOneStore.isAuthorized {
+                    if isAuthorized {
                         Button(role: .destructive) {
                             simpleOneStore.signOut()
                             simpleOnePassword = ""
@@ -265,7 +268,6 @@ struct ClosedRequestsScreen: View {
             if requestsMode == .closedSimpleOne {
                 requestsMode = .active
             }
-            rebuildActiveRequestItems()
         }
         .onChange(of: searchText) { _, _ in
             currentPage = 1
@@ -307,7 +309,7 @@ struct ClosedRequestsScreen: View {
         .task(id: warehouseSearchTaskID) {
             await searchWarehouseRequestsIfNeeded()
         }
-        .task(id: simpleOneStore.isAuthorized) {
+        .task(id: isAuthorized) {
             guard simpleOneStore.isAuthorized else {
                 clientCommentsStore.errorMessage = nil
                 isRefreshingSimpleOneData = false
@@ -418,10 +420,8 @@ struct ClosedRequestsScreen: View {
                 }
             }
         }
-        .navigationDestination(
-            isPresented: requestDetailPresentationBinding
-        ) {
-            requestDetailDestinationView
+        .navigationDestination(item: $selectedRequestRoute) { route in
+            requestDetailDestination(for: route)
         }
     }
 
@@ -436,8 +436,8 @@ struct ClosedRequestsScreen: View {
     }
 
     @ViewBuilder
-    private var requestsScreenContent: some View {
-        if !simpleOneStore.isAuthorized {
+    private func requestsScreenContent(isAuthorized: Bool) -> some View {
+        if !isAuthorized {
             simpleOneConnectionCard
         } else {
             VStack(alignment: .leading, spacing: 16) {
@@ -670,14 +670,17 @@ private extension ClosedRequestsScreen {
                     systemName: "magnifyingglass"
                 )
             } else {
+                let groups = paginatedDayGroups
+                let dayKeys = groups.map(\.id)
+                let stages = closedRequestDepthStages
                 VStack(alignment: .leading, spacing: 16) {
-                    ForEach(paginatedDayGroups) { group in
+                    ForEach(groups) { group in
                         LazyVStack(alignment: .leading, spacing: 16) {
                             ForEach(group.records) { record in
                                 requestCard(record)
                                     .depthStackPrimary(
                                         reduceMotion: reduceMotion,
-                                        stage: closedRequestDepthStages[record.id, default: 0]
+                                        stage: stages[record.id, default: 0]
                                     )
                             }
                         }
@@ -689,7 +692,7 @@ private extension ClosedRequestsScreen {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onPreferenceChange(ClosedRequestDayPositionKey.self) { positions in
                     let next = ClosedRequestDayTracking.visibleKey(
-                        orderedKeys: paginatedDayGroups.map(\.id), positions: positions
+                        orderedKeys: dayKeys, positions: positions
                     )
                     guard visibleClosedDayID != next else { return }
                     withAnimation(.easeInOut(duration: 0.2)) {
@@ -1174,25 +1177,5 @@ private struct ActiveRequestStatusPopover: View {
         .padding(.vertical, 6)
         .frame(width: 280)
         .accessibilityElement(children: .contain)
-    }
-}
-
-private extension ClosedRequestsScreen {
-    var requestDetailPresentationBinding: Binding<Bool> {
-        Binding(
-            get: { selectedRequestRoute != nil },
-            set: { isPresented in
-                if !isPresented {
-                    selectedRequestRoute = nil
-                }
-            }
-        )
-    }
-
-    var requestDetailDestinationView: AnyView {
-        guard let selectedRequestRoute else {
-            return AnyView(EmptyView())
-        }
-        return AnyView(requestDetailDestination(for: selectedRequestRoute))
     }
 }

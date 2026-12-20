@@ -369,7 +369,7 @@ private struct AppVerticalScrollObserver: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.contentOffset.y
+                isEnabled ? geometry.contentOffset.y : 0
             } action: { oldOffset, newOffset in
                 guard isEnabled else { return }
                 let delta = newOffset - oldOffset
@@ -621,16 +621,26 @@ struct AppSelectableText: UIViewRepresentable {
     func updateUIView(_ textView: UITextView, context: Context) {
         context.coordinator.onTap = onTap
         context.coordinator.onLongPress = onLongPress
-        context.coordinator.tapGesture?.isEnabled = onTap != nil
-        context.coordinator.longPressGesture?.isEnabled = onLongPress != nil
-        textView.isSelectable = onTap == nil && onLongPress == nil
-        if textView.text != text {
-            textView.text = text
+        let selectable = onTap == nil && onLongPress == nil
+        if context.coordinator.tapGesture?.isEnabled != (onTap != nil) {
+            context.coordinator.tapGesture?.isEnabled = onTap != nil
         }
-        textView.font = scaledFont()
-        textView.textColor = UIColor(color)
-        textView.textAlignment = textAlignment
-        textView.isScrollEnabled = isScrollEnabled
+        if context.coordinator.longPressGesture?.isEnabled != (onLongPress != nil) {
+            context.coordinator.longPressGesture?.isEnabled = onLongPress != nil
+        }
+        if textView.isSelectable != selectable { textView.isSelectable = selectable }
+        if textView.isScrollEnabled != isScrollEnabled { textView.isScrollEnabled = isScrollEnabled }
+
+        let textChanged = textView.text != text
+        if textChanged { textView.text = text }
+        let font = scaledFont()
+        if textView.font != font { textView.font = font }
+        let textColor = UIColor(color)
+        if textView.textColor != textColor { textView.textColor = textColor }
+        if textView.textAlignment != textAlignment { textView.textAlignment = textAlignment }
+
+        guard textChanged || context.coordinator.isUnderlined != isUnderlined else { return }
+        context.coordinator.isUnderlined = isUnderlined
         let fullRange = NSRange(location: 0, length: textView.textStorage.length)
         if isUnderlined {
             textView.textStorage.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: fullRange)
@@ -665,6 +675,7 @@ struct AppSelectableText: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var onTap: (() -> Void)?
         var onLongPress: (() -> Void)?
+        var isUnderlined = false
         weak var tapGesture: UITapGestureRecognizer?
         weak var longPressGesture: UILongPressGestureRecognizer?
 

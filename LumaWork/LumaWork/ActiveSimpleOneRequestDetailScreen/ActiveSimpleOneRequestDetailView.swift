@@ -13,14 +13,12 @@ struct ActiveSimpleOneRequestDetailScreen: View {
     var onEditPersonalComment: ((ClientPersonalComment) -> Void)?
     var onOpenWarehouseRequests: ((String) -> Void)?
 
-    @State private var currentRecord: SimpleOneRequestRecord
     @State private var data: ActiveSimpleOneRequestData
     @State private var expandedSections: Set<ActiveSimpleOneSection> = [.task, .closureCode, .resolution]
     @State private var issueEquipmentError: String?
     @State private var chatQuestionsNotice: String?
     @State private var browserDestination: SimpleOneBrowserDestination?
     @State private var companyLookupSelection: CompanyLookupSelection?
-    @State private var hidesBottomActions = false
     @State private var isHistoryPresented = false
 
     init(
@@ -39,16 +37,15 @@ struct ActiveSimpleOneRequestDetailScreen: View {
         self.personalComment = personalComment
         self.onEditPersonalComment = onEditPersonalComment
         self.onOpenWarehouseRequests = onOpenWarehouseRequests
-        _currentRecord = State(initialValue: record)
         _data = State(initialValue: ActiveSimpleOneRequestData(record: record))
     }
 
     private var shouldShowIssueEquipmentAction: Bool {
-        currentRecord.source == .active && simpleOneRecordURL != nil
+        data.record.source == .active && simpleOneRecordURL != nil
     }
 
     private var simpleOneRecordURL: URL? {
-        let sysID = currentRecord.sysID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sysID = data.record.sysID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sysID.isEmpty else { return nil }
         return AppConfig.configuredURL(AppConfig().simpleOneWebOrigin)
             .appendingPathComponent("record")
@@ -57,13 +54,14 @@ struct ActiveSimpleOneRequestDetailScreen: View {
     }
 
     var body: some View {
+        let terminal = warehouseTerminalID
         ZStack {
             ActiveRequestStyle.background
                 .ignoresSafeArea()
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 12) {
-                    header
+                    header(terminal: terminal)
 
                     if let issueEquipmentError {
                         AppNoticeBanner(text: issueEquipmentError, tint: AppTheme.dangerTint, isCritical: true)
@@ -129,16 +127,7 @@ struct ActiveSimpleOneRequestDetailScreen: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 14)
             }
-            .appObserveVerticalScroll { direction in
-                updateBottomActionVisibility(for: direction)
-            }
-
-        }
-        .overlay(alignment: .bottom) {
-            if shouldShowIssueEquipmentAction {
-                issueEquipmentActionBar
-                    .appBottomFloatingVisibility(isHidden: hidesBottomActions)
-            }
+            .modifier(IssueEquipmentBarModifier(isEnabled: shouldShowIssueEquipmentAction, issueEquipment: issueEquipment))
         }
         .sheet(item: $browserDestination) { destination in
             SimpleOneEmbeddedBrowser(destination: destination)
@@ -149,7 +138,7 @@ struct ActiveSimpleOneRequestDetailScreen: View {
         .sheet(isPresented: $isHistoryPresented) {
             if let simpleOneStore {
                 TerminalRequestHistorySheet(
-                    terminalID: warehouseTerminalID,
+                    terminalID: terminal,
                     simpleOneStore: simpleOneStore
                 )
             }
@@ -163,7 +152,7 @@ struct ActiveSimpleOneRequestDetailScreen: View {
                     } label: {
                         Image(systemName: "clock.arrow.circlepath")
                     }
-                    .disabled(!simpleOneStore.isAuthorized || SimpleOneTerminalHistory.normalizedTerminalID(warehouseTerminalID).isEmpty)
+                    .disabled(!simpleOneStore.isAuthorized || SimpleOneTerminalHistory.normalizedTerminalID(terminal).isEmpty)
                     .accessibilityLabel("История выездов")
                 }
             }
@@ -173,47 +162,11 @@ struct ActiveSimpleOneRequestDetailScreen: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .appSidebarBackButton()
         .onChange(of: record) { _, newRecord in
-            currentRecord = newRecord
             data = ActiveSimpleOneRequestData(record: newRecord)
         }
     }
 
-    private var issueEquipmentActionBar: some View {
-        VStack(spacing: 0) {
-            Rectangle()
-                .fill(ActiveRequestStyle.cardStroke)
-                .frame(height: 1)
-
-            Button {
-                issueEquipment()
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "safari.fill")
-                        .font(.body.weight(.semibold))
-
-                    Text("Выдача оборудования")
-                        .font(.headline.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 52)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(AppTheme.primaryTint)
-                )
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 14)
-            .padding(.top, 0)
-            .padding(.bottom, 8)
-            .offset(y: 14)
-            .background(.ultraThinMaterial)
-        }
-    }
-
-    private var header: some View {
+    private func header(terminal: String) -> some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .center, spacing: 8) {
                 AppSelectableText(
@@ -269,17 +222,18 @@ struct ActiveSimpleOneRequestDetailScreen: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
+                let requestType = data.requestTypeText
                 ActiveRequestHeaderMetric(icon: "alarm", title: data.deadlineText)
-                ActiveRequestHeaderMetric(requestType: data.requestTypeText, title: data.requestTypeText)
+                ActiveRequestHeaderMetric(requestType: requestType, title: requestType)
                 ActiveRequestHeaderMetric(
                     prefix: "TID",
                     title: data.terminalID,
-                    isLinkLike: !warehouseTerminalID.isEmpty,
-                    action: warehouseTerminalID.isEmpty ? nil : {
-                        AppClipboard.copyTerminalID(warehouseTerminalID)
+                    isLinkLike: !terminal.isEmpty,
+                    action: terminal.isEmpty ? nil : {
+                        AppClipboard.copyTerminalID(terminal)
                     },
-                    longPressAction: onOpenWarehouseRequests == nil || warehouseTerminalID.isEmpty ? nil : {
-                        onOpenWarehouseRequests?(warehouseTerminalID)
+                    longPressAction: onOpenWarehouseRequests == nil || terminal.isEmpty ? nil : {
+                        onOpenWarehouseRequests?(terminal)
                     }
                 )
             }
@@ -288,13 +242,9 @@ struct ActiveSimpleOneRequestDetailScreen: View {
     }
 
     private var warehouseTerminalID: String {
-        firstNonEmpty([
-            currentRecord.terminalID,
-            value(
-                for: ["ID терминал", "ID терминала"],
-                in: warehouseInformationFields(currentRecord)
-            )
-        ])
+        let direct = data.record.terminalID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard direct.isEmpty else { return direct }
+        return value(for: ["ID терминал", "ID терминала"], in: warehouseInformationFields(data.record))
     }
 
     private func fieldStack(_ fields: [ActiveSimpleOneField]) -> some View {
@@ -318,12 +268,6 @@ struct ActiveSimpleOneRequestDetailScreen: View {
                 )
             }
         }
-    }
-
-    private func updateBottomActionVisibility(for direction: AppVerticalScrollDirection) {
-        let shouldHide = direction == .down
-        guard hidesBottomActions != shouldHide else { return }
-        hidesBottomActions = shouldHide
     }
 
     private func isAddressField(_ field: ActiveSimpleOneField) -> Bool {
@@ -407,5 +351,61 @@ struct ActiveSimpleOneRequestDetailScreen: View {
         guard let url = address.yandexMapsURL else { return }
         AppHaptics.trigger()
         browserDestination = SimpleOneBrowserDestination(url: url, authKey: nil, title: "Яндекс Карты")
+    }
+}
+
+// Scrolling changes only the overlay, leaving the request fields and toolbar intact.
+private struct IssueEquipmentBarModifier: ViewModifier {
+    let isEnabled: Bool
+    let issueEquipment: () -> Void
+    @State private var isHidden = false
+
+    func body(content: Content) -> some View {
+        content
+            .appObserveVerticalScroll(isEnabled: isEnabled) { direction in
+                let shouldHide = direction == .down
+                if isHidden != shouldHide { isHidden = shouldHide }
+            }
+            .overlay(alignment: .bottom) {
+                if isEnabled {
+                    issueEquipmentActionBar
+                        .appBottomFloatingVisibility(isHidden: isHidden)
+                }
+            }
+    }
+
+    private var issueEquipmentActionBar: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(ActiveRequestStyle.cardStroke)
+                .frame(height: 1)
+
+            Button {
+                issueEquipment()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "safari.fill")
+                        .font(.body.weight(.semibold))
+
+                    Text("Выдача оборудования")
+                        .font(.headline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 52)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(AppTheme.primaryTint)
+                )
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 14)
+            .padding(.top, 0)
+            .padding(.bottom, 8)
+            .offset(y: 14)
+            .background(.ultraThinMaterial)
+        }
     }
 }

@@ -3,8 +3,13 @@ import SwiftUI
 
 extension ClosedRequestsScreen {
     func rebuildActiveRequestItems() {
+        let cached = Dictionary(activeRequestItemsCache.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let items = simpleOneStore.activeRequests.map { record in
-            makeActiveRequestListItem(record)
+            if let item = cached[record.id], item.record == record,
+               item.isStatusRefreshing == simpleOneStore.isRefreshingStatus(for: record) {
+                return item
+            }
+            return makeActiveRequestListItem(record)
         }
         activeRequestItemsCache = items
         refreshFilteredActiveRequestItems()
@@ -51,16 +56,7 @@ extension ClosedRequestsScreen {
                 record.shortDescription.hasPrefix("SUTS") ? record.shortDescription : nil
             ])
         }()
-        let requestType: String = {
-            let direct = record.requestType.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard direct.isEmpty else { return localizedRequestType(direct) }
-            return localizedRequestType(
-                extractedLabeledValue(
-                    from: [record.informationText],
-                    labels: ["Тип заявки", "Тип работ", "Вид заявки", "Тип обращения"]
-                )
-            )
-        }()
+        let requestType = simpleOneRequestTypeText(record)
         let customer: String = {
             let direct = record.customer.trimmingCharacters(in: .whitespacesAndNewlines)
             guard direct.isEmpty else { return direct }
@@ -111,8 +107,6 @@ extension ClosedRequestsScreen {
             information: includesInformation ? simpleOneInformationText(record) : "",
             statusText: statusText,
             isStatusRefreshing: isStatusRefreshing,
-            slaStatusText: record.slaStatusText,
-            isOverdue: record.isOverdue,
             registeredSortDate: record.registeredDate,
             deadlineSortDate: record.deadlineDate,
             searchText: record.searchText(address: address),
@@ -497,11 +491,11 @@ extension ClosedRequestsScreen {
     }
 
     func simpleOneRequestTypeText(_ record: SimpleOneRequestRecord) -> String {
-        let raw = firstNonEmpty([
-            record.requestType,
+        let direct = record.requestType.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard direct.isEmpty else { return localizedRequestType(direct) }
+        return localizedRequestType(
             extractedLabeledValue(from: [record.informationText], labels: ["Тип заявки", "Тип работ", "Вид заявки", "Тип обращения"])
-        ])
-        return localizedRequestType(raw)
+        )
     }
 
     func simpleOneMulticardStatusText(_ record: SimpleOneRequestRecord) -> String {
@@ -549,22 +543,20 @@ extension ClosedRequestsScreen {
     }
 
     func simpleOneAddressText(_ record: SimpleOneRequestRecord) -> String {
-        firstNonEmpty([
-            record.address,
-            simpleOneInfoValue(record, labels: ["Адрес установки терминала", "Адрес ТСП", "Адрес"])
-        ])
+        let direct = record.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard direct.isEmpty else { return direct }
+        return simpleOneInfoValue(record, labels: ["Адрес установки терминала", "Адрес ТСП", "Адрес"])
     }
 
     func simpleOneTerminalIDText(_ record: SimpleOneRequestRecord) -> String {
-        firstNonEmpty([
-            record.terminalID,
-            simpleOneInfoValue(record, labels: [
-                "ID терминал",
-                "ID терминала",
-                "Оборудование POS",
-                "Оборудование POS-терминала",
-                "POS оборудование"
-            ])
+        let direct = record.terminalID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard direct.isEmpty else { return direct }
+        return simpleOneInfoValue(record, labels: [
+            "ID терминал",
+            "ID терминала",
+            "Оборудование POS",
+            "Оборудование POS-терминала",
+            "POS оборудование"
         ])
     }
 
@@ -572,17 +564,13 @@ extension ClosedRequestsScreen {
         _ record: SimpleOneRequestRecord,
         fields: [ClosedRequestInfoField]? = nil
     ) -> String {
-        let candidates = [
-            simpleOneInfoValue(
-                record,
-                labels: ["ИНН ТСП", "ИНН", "ИНН клиента"],
-                fields: fields ?? simpleOneInfoFields(record)
-            ),
-            extractedLabeledValue(from: simpleOneInfoTexts(record), labels: ["ИНН ТСП", "ИНН", "ИНН клиента"])
-        ]
-        return candidates
-            .map(ClosedRequestsMerchantTINSupport.normalizedValidTIN)
-            .first(where: { !$0.isEmpty }) ?? ""
+        let labels = ["ИНН ТСП", "ИНН", "ИНН клиента"]
+        let value = simpleOneInfoValue(record, labels: labels, fields: fields ?? simpleOneInfoFields(record))
+        let tin = ClosedRequestsMerchantTINSupport.normalizedValidTIN(value)
+        guard tin.isEmpty else { return tin }
+        return ClosedRequestsMerchantTINSupport.normalizedValidTIN(
+            extractedLabeledValue(from: simpleOneInfoTexts(record), labels: labels)
+        )
     }
 
     func simpleOneInformationText(_ record: SimpleOneRequestRecord) -> String {

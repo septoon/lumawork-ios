@@ -120,6 +120,9 @@ extension ClosedRequestsScreen {
     }
 
     func rebuildSearchIndex() async {
+        let revision = store.recordsRevision
+        let today = Calendar.current.startOfDay(for: Date())
+        guard indexedRevision != revision || indexedDay != today else { return }
         let records = store.records
         let prepared = await Task.detached(priority: .utility) {
             let entries = ClosedRequestsIndexBuilder.build(records: records)
@@ -129,7 +132,9 @@ extension ClosedRequestsScreen {
             let deletionRange = ClosedRequestsStore.deletionDateRange(in: records)
             return (entries, defaultRange, deletionRange)
         }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, revision == store.recordsRevision else { return }
+        indexedRevision = revision
+        indexedDay = today
         closedRequestsCache = records
         searchEntries = prepared.0
         automaticClosedDateRange = prepared.1
@@ -140,14 +145,16 @@ extension ClosedRequestsScreen {
 
     func refreshFilteredRecords() {
         let query = normalizedClosedSearchQuery
-        let dateRange = effectiveClosedDateRange
-        filteredRecordsCache = searchEntries
-            .filter { entry in
-                guard query.isEmpty || entry.searchText.contains(query) else { return false }
-                guard let dateRange else { return true }
-                return entry.item.date.map { closedDateRangeContains($0, range: dateRange) } ?? false
+        let bounds = effectiveClosedDateRange.map {
+            ClosedRequestsStore.inclusiveDayBounds(from: $0.lowerBound, through: $0.upperBound)
+        }
+        filteredRecordsCache = searchEntries.compactMap { entry in
+            guard query.isEmpty || entry.searchText.contains(query) else { return nil }
+            if let bounds {
+                guard let date = entry.item.date, date >= bounds.start, date < bounds.endExclusive else { return nil }
             }
-            .map(\.item)
+            return entry.item
+        }
     }
 
     var effectiveClosedDateRange: ClosedRange<Date>? {
@@ -159,15 +166,6 @@ extension ClosedRequestsScreen {
         let today = calendar.startOfDay(for: Date())
         let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
         return yesterday...today
-    }
-
-    func closedDateRangeContains(_ date: Date, range: ClosedRange<Date>) -> Bool {
-        let calendar = Calendar.autoupdatingCurrent
-        let start = calendar.startOfDay(for: range.lowerBound)
-        let endDay = calendar.startOfDay(for: range.upperBound)
-        let endExclusive = calendar.date(byAdding: .day, value: 1, to: endDay)
-            ?? endDay.addingTimeInterval(86_400)
-        return date >= start && date < endExclusive
     }
 
     var normalizedSearchQuery: String {
@@ -187,13 +185,11 @@ extension ClosedRequestsScreen {
     }
 
     func commitClosedSearchAfterDelay() async {
-        guard requestsMode == .closed else { return }
-        if searchText != committedClosedSearchText {
-            do {
-                try await Task.sleep(for: .seconds(1))
-            } catch {
-                return
-            }
+        guard requestsMode == .closed, searchText != committedClosedSearchText else { return }
+        do {
+            try await Task.sleep(for: .seconds(1))
+        } catch {
+            return
         }
         guard !Task.isCancelled, requestsMode == .closed else { return }
         committedClosedSearchText = searchText

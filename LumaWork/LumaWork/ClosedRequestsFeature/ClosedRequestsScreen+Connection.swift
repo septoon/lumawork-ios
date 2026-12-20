@@ -134,7 +134,6 @@ extension ClosedRequestsScreen {
             await simpleOneStore.refresh()
         }
         await commentsRefresh
-        rebuildActiveRequestItems()
 
         guard simpleOneStore.errorMessage == nil,
               clientCommentsStore.errorMessage == nil else {

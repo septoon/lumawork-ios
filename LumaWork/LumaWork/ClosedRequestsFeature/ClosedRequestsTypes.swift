@@ -49,7 +49,7 @@ nonisolated func localizedClosedRequestStatus(_ raw: String) -> String {
     }
 }
 
-enum RequestDetailRoute: Identifiable {
+enum RequestDetailRoute: Identifiable, Hashable {
     case closed(ClosedRequestRecord)
     case simpleOne(SimpleOneRequestRecord)
     case closedSimpleOne(SimpleOneRequestRecord)
@@ -278,7 +278,7 @@ func warehouseInformationFields(_ record: SimpleOneRequestRecord) -> [ClosedRequ
 }
 
 func parseWarehouseInformationFields(_ texts: [String]) -> [ClosedRequestInfoField] {
-    texts.flatMap { text in
+    texts.filter { $0.contains(":") }.flatMap { text in
         normalizedMulticardInformationText(text)
             .components(separatedBy: .newlines)
             .compactMap { rawLine -> ClosedRequestInfoField? in
@@ -411,6 +411,7 @@ func normalizedMulticardInformationText(_ raw: String) -> String {
         .replacingOccurrences(of: "</(div|p|li|tr)>", with: "\n", options: [.regularExpression, .caseInsensitive])
         .replacingOccurrences(of: "<[^>]+>", with: "", options: [.regularExpression, .caseInsensitive])
 
+    guard normalized.contains(":") else { return normalized }
     return multicardKnownInformationLabels.reduce(normalized) { result, label in
         result.replacingOccurrences(
             of: "([^\\n])\\s*(\(NSRegularExpression.escapedPattern(for: label))\\s*:)",
