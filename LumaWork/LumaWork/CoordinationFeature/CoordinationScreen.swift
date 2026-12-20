@@ -1073,29 +1073,22 @@ private struct CoordinationRequestRow: View {
             Divider()
                 .padding(.top, 10)
 
-            HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
                 CoordinationRequestCompactField(
                     systemName: "number.square",
                     label: "ID терминала",
                     value: terminalIDText
                 )
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                compactVerticalDivider(height: 48)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    CoordinationRequestCompactField(
-                        systemName: "barcode",
-                        label: "S/N установки",
-                        value: installedSerialText
-                    )
-                    CoordinationRequestCompactField(
-                        systemName: "barcode",
-                        label: "S/N демонтажа",
-                        value: dismantledSerialText
-                    )
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                CoordinationRequestCompactField(
+                    systemName: "barcode",
+                    label: "S/N установки",
+                    value: installedSerialText
+                )
+                CoordinationRequestCompactField(
+                    systemName: "barcode",
+                    label: "S/N демонтажа",
+                    value: dismantledSerialText
+                )
             }
             .padding(.vertical, 6)
 
@@ -1137,12 +1130,6 @@ private struct CoordinationRequestRow: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-    }
-
-    private func compactVerticalDivider(height: CGFloat) -> some View {
-        Rectangle()
-            .fill(AppTheme.border)
-            .frame(width: 1, height: height)
     }
 
     @ViewBuilder
@@ -1225,7 +1212,6 @@ private struct CoordinationRequestCompactField: View {
     let systemName: String
     let label: String
     let value: String
-    var lineLimit: Int? = 1
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1237,8 +1223,8 @@ private struct CoordinationRequestCompactField: View {
             Text("\(label): \(value)")
                 .foregroundStyle(AppTheme.ink)
                 .font(.caption)
-                .lineLimit(lineLimit)
-                .minimumScaleFactor(0.72)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
