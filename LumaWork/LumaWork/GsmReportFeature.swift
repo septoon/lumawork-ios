@@ -1177,17 +1177,12 @@ private struct GsmDailyMileageScreen: View {
     @State private var loading = true
     @State private var loadError: String?
 
-    private var availableDays: [Int] {
-        let filled = Set(entries.map(\.day))
-        return days.filter { !filled.contains($0) }
-    }
-
     private func dateLabel(_ day: Int) -> String {
         String(format: "%02d", day) + "." + month.suffix(2) + "." + month.prefix(4)
     }
 
     var body: some View {
-        let available = availableDays
+        let hasPreview = !loading && loadError == nil && mileageError == nil
         List {
             Section {
                 if loading {
@@ -1198,17 +1193,9 @@ private struct GsmDailyMileageScreen: View {
                 } else if let mileageError {
                     Text(mileageError).foregroundStyle(AppTheme.dangerTint)
                 }
-                Menu {
-                    ForEach(available, id: \.self) { day in
-                        Button(dateLabel(day)) {
-                            selected = GsmReportDayMileage(day: day, odometer: nil, estimatedKm: nil)
-                        }
-                    }
-                } label: {
-                    Label("Добавить день", systemImage: "plus.circle")
-                }
-                .disabled(available.isEmpty || loading)
-                ForEach(entries, id: \.day) { entry in
+                ForEach(days, id: \.self) { day in
+                    let entry = entries.first { $0.day == day }
+                        ?? GsmReportDayMileage(day: day, odometer: nil, estimatedKm: nil)
                     Button {
                         selected = entry
                     } label: {
@@ -1221,6 +1208,8 @@ private struct GsmDailyMileageScreen: View {
                                     Text("Итого \(String(km)) км").fontWeight(.semibold)
                                 } else if let km = entry.displayedTotal {
                                     Text("Вручную · \(String(km)) км")
+                                } else if hasPreview {
+                                    Text("Итого 0 км").fontWeight(.semibold)
                                 }
                                 ForEach(Array((entry.components ?? []).enumerated()), id: \.offset) { _, part in
                                     Text("\(part.label) · \(String(part.km)) км")
