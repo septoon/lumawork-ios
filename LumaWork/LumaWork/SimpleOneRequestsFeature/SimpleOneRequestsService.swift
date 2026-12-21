@@ -66,6 +66,9 @@ nonisolated struct SimpleOneRequestsService: Sendable {
     }
 
     func login(username: String, password: String) async throws -> String {
+        guard !baseURL.isFileURL else {
+            throw SimpleOneServiceError.server("Адрес SimpleOne не настроен. Обновите приложение.")
+        }
         let payload: [String: Any] = [
             "username": username,
             "password": password,

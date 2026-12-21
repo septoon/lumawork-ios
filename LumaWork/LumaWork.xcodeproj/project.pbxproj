@@ -118,6 +118,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = B5170B462F86DA8700A9C221 /* Build configuration list for PBXNativeTarget "LumaWork" */;
 			buildPhases = (
+				B5A7C9012F89C0000010AA02 /* Validate release endpoints */,
 				B5170B372F86DA8500A9C221 /* Sources */,
 				B5170B382F86DA8500A9C221 /* Frameworks */,
 				B5170B392F86DA8500A9C221 /* Resources */,
@@ -221,6 +222,22 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		B5A7C9012F89C0000010AA02 /* Validate release endpoints */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Validate release endpoints";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "if [ \"$CONFIGURATION\" = Release ] && [ \"$PLATFORM_NAME\" = iphoneos ]; then\n    for key in LUMAWORK_API_URL SIMPLEONE_API_URL SIMPLEONE_WEB_URL; do\n        case \"$(printenv \"$key\")\" in\n            https://[a-zA-Z0-9]*) ;;\n            *) echo \"error: Missing or invalid $key. Check Secrets.xcconfig or build settings.\" >&2; exit 1 ;;\n        esac\n    done\nfi\n";
+			showEnvVarsInLog = 0;
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		B5170B372F86DA8500A9C221 /* Sources */ = {

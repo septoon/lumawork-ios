@@ -276,6 +276,9 @@ nonisolated extension SimpleOneRequestsService {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw SimpleOneServiceError.invalidResponse
         }
+        if httpResponse.statusCode == 401, authKey == nil, url.path.hasSuffix("/auth/login") {
+            throw SimpleOneServiceError.server("SimpleOne отклонил вход (HTTP 401). Проверьте логин и пароль.")
+        }
         guard httpResponse.statusCode != 401 else {
             throw SimpleOneServiceError.unauthorized
         }

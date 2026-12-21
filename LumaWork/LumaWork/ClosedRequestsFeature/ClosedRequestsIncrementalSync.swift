@@ -73,6 +73,64 @@ nonisolated extension SimpleOneRequestsService {
         return try await closedSyncCursor(for: first, authKey: authKey)
     }
 
+    // A manual baseline saves the pre-export watermarks, not individual versions.
+    // Stabilize pagination before fetching full text so a moving head only costs list pages.
+    func fetchClosedArchiveRecords(
+        userID: String, authKey: String,
+        onProgress: @escaping @Sendable (Int, Int) async throws -> Void
+    ) async throws -> [ClosedRequestRecord] {
+        for _ in 0..<3 {
+            var items: [SimpleOneClosedSyncListItem] = []
+            var seen = Set<String>()
+            var pageNumber = 1
+            var total: Int?
+            var anchor: ClosedRequestsSyncCursor?
+            while true {
+                try Task.checkCancellation()
+                let page = try await fetchClosedSyncPage(
+                    userID: userID, authKey: authKey, scope: .wide, page: pageNumber, perPage: 100
+                )
+                if pageNumber == 1, let first = page.items.first {
+                    anchor = try await closedSyncCursor(for: first, authKey: authKey)
+                }
+                total = page.totalCount ?? total
+                let previousCount = items.count
+                items.append(contentsOf: page.items.filter { seen.insert($0.sysID).inserted })
+                guard total.map({ items.count < $0 }) ?? page.hasMore else { break }
+                guard items.count > previousCount else { throw SimpleOneServiceError.invalidResponse }
+                pageNumber += 1
+            }
+            let head = try await fetchClosedSyncHead(userID: userID, authKey: authKey, scope: .wide)
+            guard head == anchor, total == nil || total == items.count else { continue }
+            try await onProgress(0, items.count)
+            return try await withThrowingTaskGroup(of: (Int, ClosedRequestRecord?).self) { group in
+                var records = [ClosedRequestRecord?](repeating: nil, count: items.count)
+                var pending = items.enumerated().makeIterator()
+                func enqueue() {
+                    guard let (index, item) = pending.next() else { return }
+                    group.addTask {
+                        try Task.checkCancellation()
+                        let row = try await completeClosedSyncExportRow(item, authKey: authKey)
+                        return (index, XLSXRequestsParser.record(fromExportRow: row))
+                    }
+                }
+                for _ in 0..<min(Self.closedSyncConcurrency, items.count) { enqueue() }
+                var finished = 0
+                while let (index, record) = try await group.next() {
+                    try Task.checkCancellation()
+                    records[index] = record
+                    finished += 1
+                    if finished.isMultiple(of: 25) || finished == items.count {
+                        try await onProgress(finished, items.count)
+                    }
+                    enqueue()
+                }
+                return records.compactMap { $0 }
+            }
+        }
+        throw SimpleOneServiceError.server("Список закрытых заявок изменяется слишком быстро. Повторите синхронизацию.")
+    }
+
     func fetchClosedSyncChanges(
         userID: String,
         authKey: String,
@@ -437,11 +495,54 @@ nonisolated extension SimpleOneRequestsService {
                     value = fieldString(detailItem ?? [:], mapping.key)
                 }
                 row[mapping.label] = mapping.date ? Self.closedSyncExportDate(value) : value
-            if mapping.key == "resolved_at" || mapping.key == "multicard_closing_date" {
-                row["__workStatisticsUTC:" + mapping.label] = value
-            }
+                if mapping.key == "resolved_at" || mapping.key == "multicard_closing_date" {
+                    row["__workStatisticsUTC:" + mapping.label] = value
+                }
             }
         }
+        let textColumns = [
+            (label: "Информация", key: "description"),
+            (label: "Комментарий инженера", key: "multicard_comment_ing"),
+            (label: "Доп. информация", key: "multicard_additional_information"),
+            (label: "Решение", key: "closure_notes")
+        ]
+        for column in textColumns {
+            let value = row[column.label] ?? ""
+            guard Self.closedSyncValueMayBeTruncated(value) else { continue }
+            if item.missingColumns.contains(column.key), !Self.closedSyncIsPreview(value) { continue }
+            if let detailItem, Self.closedSyncFieldIsReadable(detailItem[column.key]) {
+                let full = fieldString(detailItem, column.key)
+                if !full.isEmpty, !Self.closedSyncIsPreview(full) {
+                    row[column.label] = full
+                    continue
+                }
+            }
+            do {
+                let full = try await fetchClosedSyncFieldValue(
+                    column: column.key,
+                    sysID: item.sysID,
+                    authKey: authKey
+                )
+                guard !full.isEmpty, !Self.closedSyncIsPreview(full) else {
+                    throw SimpleOneServiceError.server("SimpleOne вернул неполное поле «\(column.label)». Архив не изменён.")
+                }
+                row[column.label] = full
+            } catch SimpleOneServiceError.unauthorized {
+                throw SimpleOneServiceError.unauthorized
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                if detailItem == nil {
+                    detailItem = try await fetchClosedSyncDetailItem(sysID: item.sysID, authKey: authKey)
+                }
+                let detailValue = fieldString(detailItem ?? [:], column.key)
+                guard Self.closedSyncFieldIsReadable(detailItem?[column.key]),
+                      !detailValue.isEmpty, !Self.closedSyncIsPreview(detailValue) else { throw error }
+                row[column.label] = detailValue
+            }
+        }
+        // The TIN may only appear after the list preview is expanded.
         row["ИНН ТСП"] = ClosedRequestsMerchantTINSupport.resolvedTIN(
             directTIN: row["ИНН ТСП"] ?? "", information: row["Информация"] ?? ""
         )
@@ -450,6 +551,9 @@ nonisolated extension SimpleOneRequestsService {
                 detailItem = try await fetchClosedSyncDetailItem(sysID: item.sysID, authKey: authKey)
             }
             let detailInformation = fieldString(detailItem ?? [:], "description")
+            if (row["Информация"] ?? "").isEmpty, !Self.closedSyncIsPreview(detailInformation) {
+                row["Информация"] = detailInformation
+            }
             let directTIN = fieldString(
                 detailItem ?? [:],
                 "multicard_merchant_tin",
@@ -462,33 +566,6 @@ nonisolated extension SimpleOneRequestsService {
                 directTIN: directTIN,
                 information: detailInformation
             )
-            if !detailInformation.isEmpty {
-                row["Информация"] = detailInformation
-            }
-        }
-        let textColumns = [
-            (label: "Информация", key: "description"),
-            (label: "Комментарий инженера", key: "multicard_comment_ing"),
-            (label: "Доп. информация", key: "multicard_additional_information"),
-            (label: "Решение", key: "closure_notes")
-        ]
-        for column in textColumns {
-            let value = row[column.label] ?? ""
-            guard Self.closedSyncValueMayBeTruncated(value) else { continue }
-            do {
-                row[column.label] = try await fetchClosedSyncFieldValue(
-                    column: column.key,
-                    sysID: item.sysID,
-                    authKey: authKey
-                )
-            } catch {
-                if detailItem == nil {
-                    detailItem = try await fetchClosedSyncDetailItem(sysID: item.sysID, authKey: authKey)
-                }
-                let detailValue = fieldString(detailItem ?? [:], column.key)
-                guard !detailValue.isEmpty || value.isEmpty else { throw error }
-                row[column.label] = detailValue
-            }
         }
         return row
     }
@@ -562,7 +639,12 @@ nonisolated extension SimpleOneRequestsService {
               let rawValue = data["value"] else {
             throw SimpleOneServiceError.invalidResponse
         }
-        return fieldValueString(rawValue)
+        let value = fieldValueString(rawValue)
+        if Self.closedSyncIsPreview(value) {
+            let original = Self.closedSyncDatabaseValue(rawValue)
+            if original.count > value.count { return original }
+        }
+        return value
     }
 
     private func closedMonthlyCondition(userID: String) -> String {
@@ -574,7 +656,11 @@ nonisolated extension SimpleOneRequestsService {
     }
 
     private static func closedSyncValueMayBeTruncated(_ value: String) -> Bool {
-        value.count >= 500 || (value.count >= 497 && value.hasSuffix("..."))
+        value.count >= 500 || closedSyncIsPreview(value)
+    }
+
+    private static func closedSyncIsPreview(_ value: String) -> Bool {
+        (497...503).contains(value.utf16.count) && (value.hasSuffix("...") || value.hasSuffix("…"))
     }
 
     private static func closedSyncDatabaseValue(_ raw: Any?) -> String {
@@ -629,6 +715,24 @@ nonisolated extension SimpleOneRequestsService {
 
 @MainActor
 extension SimpleOneRequestsStore {
+    func fetchClosedArchiveRecords(
+        onProgress: @escaping @Sendable (Int, Int) async throws -> Void
+    ) async throws -> [ClosedRequestRecord] {
+        let access = try SimpleOneProtectedAccess.capture()
+        let userID = try await closedSyncUserID()
+        try SimpleOneProtectedAccess.validate(access)
+        do {
+            let records = try await service.fetchClosedArchiveRecords(
+                userID: userID, authKey: access.authKey, onProgress: onProgress
+            )
+            try SimpleOneProtectedAccess.validate(access)
+            return records
+        } catch SimpleOneServiceError.unauthorized {
+            if (try? SimpleOneProtectedAccess.capture()) == access { signOut(clearUsername: false) }
+            throw SimpleOneServiceError.unauthorized
+        }
+    }
+
     func closedSyncUserID() async throws -> String {
         guard let authKey = browserAuthKey else { throw SimpleOneServiceError.missingCredentials }
         let access = try SimpleOneProtectedAccess.capture()

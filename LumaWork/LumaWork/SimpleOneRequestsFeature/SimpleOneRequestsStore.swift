@@ -118,23 +118,23 @@ final class SimpleOneRequestsStore {
     }
 
     func signIn(password: String) async {
-        guard !isSigningIn, var attempt = try? SimpleOneProtectedAccess.loginAttempt() else { return }
+        guard !isSigningIn else { return }
+        errorMessage = nil
+        notice = nil
         let trimmedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedUsername.isEmpty, !trimmedPassword.isEmpty else {
-            errorMessage = "Укажите логин и пароль SimpleOne."
+            showSignInError("Укажите логин и пароль SimpleOne.")
             return
         }
 
-        if isAuthorized {
-            signOut()
-            guard let next = try? SimpleOneProtectedAccess.loginAttempt() else { return }
-            attempt = next
+        if isAuthorized { signOut() }
+        guard var attempt = try? SimpleOneProtectedAccess.loginAttempt() else {
+            showSignInError("Сессия «Инженера» недоступна. Войдите в приложение снова.")
+            return
         }
         isSigningIn = true
         isLoading = true
-        errorMessage = nil
-        notice = nil
         defer {
             isSigningIn = false
             isLoading = false
@@ -155,11 +155,25 @@ final class SimpleOneRequestsStore {
             notice = "SimpleOne подключен."
         } catch {
             guard (try? SimpleOneProtectedAccess.validateLoginAttempt(attempt)) != nil else { return }
-            errorMessage = appUserFacingErrorMessage(error)
-            if case .domain = AppErrorPresentation.classification(for: error) {
+            switch AppErrorPresentation.classification(for: error) {
+            case .cancellation:
+                return
+            case .network(let kind):
+                showSignInError(kind.message)
+            case .domain:
+                if case SimpleOneServiceError.unauthorized = error {
+                    showSignInError("SimpleOne отклонил авторизацию. Войдите снова.")
+                } else if let message = appUserFacingErrorMessage(error) {
+                    showSignInError(message)
+                }
                 signOut(clearUsername: false)
             }
         }
+    }
+
+    private func showSignInError(_ message: String) {
+        errorMessage = message
+        AppBannerCenter.shared.show(message, style: .error, deduplicate: false)
     }
 
     func refresh(showsNetworkBanner: Bool = true) async {

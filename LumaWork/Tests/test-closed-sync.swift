@@ -14,6 +14,8 @@ private final class FixtureServer: @unchecked Sendable {
     var filtersUpdates = false
     var conditions: [String] = []
     var requestedPageSizes: [Int] = []
+    var fullDescription: String?
+    var formDescription: String?
 
     func response(_ request: URLRequest) throws -> (Data, Int) {
         lock.lock()
@@ -49,6 +51,9 @@ private final class FixtureServer: @unchecked Sendable {
             }, "total": matching.count]
         } else if path.contains("/record/") {
             data = rows.first { ($0["sys_id"] as? String) == request.url!.lastPathComponent }!
+            if let text = formDescription ?? fullDescription { data["description"] = text }
+        } else if path.contains("/description/"), let fullDescription {
+            data = ["read_access": true, "value": fullDescription]
         } else if path.contains("/pb_sn_pos_install/") {
             data = ["read_access": serialReadable, "value": "00001234"]
         } else if path.contains("/sys_updated_at/") {
@@ -118,6 +123,13 @@ struct ClosedSyncTests {
         let cases: [(String, () async throws -> Void)] = [
             ("rows overlap while preserving cursor order", parallelRows),
             ("list versions avoid per-row version requests", listVersions),
+            ("archive recovery checks just the head across capped pages", archiveInventory),
+            ("full description resolves the TIN without a form request", fullDescriptionTIN),
+            ("a fetched form supplies full text without a second download", reuseForm),
+            ("archive recovery rejects a stalled list", stalledArchive),
+            ("a repeated preview falls back to the complete form", repeatedPreview),
+            ("TIN lookup cannot overwrite full text with a preview", preserveFullText),
+            ("an unresolved preview cannot replace the archive", unresolvedPreview),
             ("missing serial is loaded from its readable cell", missingSerial),
             ("unreadable serial cannot erase an archived value", unreadableSerial),
             ("deltas reuse only present owned records", knownVersions),
@@ -164,6 +176,89 @@ struct ClosedSyncTests {
         let batch = try await service(server).fetchClosedSyncChanges(userID: "user", authKey: "test", scope: .narrow, since: nil, knownVersionsBySysID: [:])
         try expect(batch.changes.count == 1, "Lost complete list row")
         try expect(!server.paths.contains { $0.contains("list-cell-value") }, "A readable canonical list version needs no cell request")
+    }
+
+    static func archiveInventory() async throws {
+        let server = FixtureServer()
+        server.pageCap = 20
+        server.rows = (1...100).reversed().map { fixture(String(format: "%03d", $0)) }
+        let records = try await service(server).fetchClosedArchiveRecords(userID: "user", authKey: "test") { _, _ in }
+        try expect(records.map(\.requestNumber) == server.rows.map { $0["number"] as! String }, "Archive order or rows lost")
+        try expect(server.paths.filter { $0.contains("sys_updated_at") }.count == 2, "Read a version for every archive row")
+        try expect(server.paths.count == 8, "Expected 5 list pages and head checks, got \(server.paths.count) requests")
+    }
+
+    static func fullDescriptionTIN() async throws {
+        let server = FixtureServer()
+        var row = fixture("one")
+        row["multicard_merchant_tin"] = ""
+        row["description"] = String(repeating: "a", count: 497) + "..."
+        server.fullDescription = String(repeating: "a", count: 630) + "\nИНН ТСП: 1234567890"
+        server.rows = [row]
+        let records = try await service(server).fetchClosedArchiveRecords(userID: "user", authKey: "test") { _, _ in }
+        try expect(records.first?.rawInfo == server.fullDescription && records.first?.merchantTIN == "1234567890", "Lost full description or TIN")
+        try expect(!server.paths.contains { $0.contains("/record/") }, "Unnecessary full form")
+    }
+
+    static func reuseForm() async throws {
+        let server = FixtureServer()
+        var row = fixture("one", omitSerial: true)
+        row["description"] = String(repeating: "a", count: 500)
+        server.fullDescription = String(repeating: "a", count: 700)
+        server.rows = [row]
+        let records = try await service(server).fetchClosedArchiveRecords(userID: "user", authKey: "test") { _, _ in }
+        try expect(records.first?.rawInfo == server.fullDescription, "Form text truncated")
+        try expect(!server.paths.contains { $0.contains("/description/") }, "Downloaded the same text twice")
+    }
+
+    static func repeatedPreview() async throws {
+        let server = FixtureServer()
+        var row = fixture("one")
+        let preview = String(repeating: "a", count: 497) + "..."
+        row["description"] = preview
+        server.rows = [row]
+        server.fullDescription = preview
+        server.formDescription = String(repeating: "a", count: 950)
+        let records = try await service(server).fetchClosedArchiveRecords(userID: "user", authKey: "test") { _, _ in }
+        try expect(records.first?.rawInfo == server.formDescription, "Stored a repeated list preview")
+    }
+
+    static func preserveFullText() async throws {
+        let server = FixtureServer()
+        var row = fixture("one")
+        let preview = String(repeating: "a", count: 497) + "..."
+        row["description"] = preview
+        row["multicard_merchant_tin"] = ""
+        server.rows = [row]
+        server.fullDescription = String(repeating: "a", count: 900)
+        server.formDescription = preview
+        let records = try await service(server).fetchClosedArchiveRecords(userID: "user", authKey: "test") { _, _ in }
+        try expect(records.first?.rawInfo == server.fullDescription, "TIN lookup overwrote the full description")
+    }
+
+    static func unresolvedPreview() async throws {
+        let server = FixtureServer()
+        var row = fixture("one")
+        let preview = String(repeating: "a", count: 497) + "..."
+        row["description"] = preview
+        server.rows = [row]
+        server.fullDescription = preview
+        do {
+            _ = try await service(server).fetchClosedArchiveRecords(userID: "user", authKey: "test") { _, _ in }
+            throw TestFailure("A truncated archive was accepted")
+        } catch SimpleOneServiceError.server(let message) {
+            try expect(message.contains("Архив не изменён"), "Missing archive error")
+        }
+    }
+
+    static func stalledArchive() async throws {
+        let server = FixtureServer()
+        server.pageCap = 1
+        server.rows = [fixture("one"), fixture("one")]
+        do {
+            _ = try await service(server).fetchClosedArchiveRecords(userID: "user", authKey: "test") { _, _ in }
+            throw TestFailure("Incomplete archive accepted")
+        } catch SimpleOneServiceError.invalidResponse {}
     }
 
     static func missingSerial() async throws {

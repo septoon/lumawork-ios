@@ -45,7 +45,9 @@ extension String {
         for (i, part) in parts.enumerated() {
             let raw = Locality.key(part)
             if raw.range(of: #"^\d{6}$"#, options: .regularExpression) != nil || ["россия", "рф"].contains(raw) { continue }
-            if ["республика крым", "крым", "респ. крым", "респ крым", "крым респ"].contains(raw) {
+            let regionKey = raw.replacingOccurrences(of: ".", with: "")
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if ["республика крым", "крым", "респ крым", "крым респ"].contains(regionKey) {
                 region = "крым"
                 continue
             }

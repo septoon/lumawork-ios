@@ -604,9 +604,15 @@ final class ClosedRequestsStore {
         try Task.checkCancellation()
         try SimpleOneProtectedAccess.validate(access)
         closedSyncProgressText = "Загружаю список закрытых заявок из SimpleOne…"
-        let batch = try await simpleOneStore.fetchClosedSyncChanges(scope: .wide, since: nil, knownVersionsBySysID: [:])
+        let revision = archiveSessionRevision
+        let records = try await simpleOneStore.fetchClosedArchiveRecords { @MainActor [weak self] done, total in
+            guard let self else { throw CancellationError() }
+            try self.validateArchiveSession(revision)
+            try SimpleOneProtectedAccess.validate(access)
+            self.closedSyncProgressText = "Восстанавливаю архив: \(done) из \(total)"
+        }
         try SimpleOneProtectedAccess.validate(access)
-        return ClosedRequestsSnapshot(fileName: "SimpleOne", importedAt: Date(), records: batch.changes.compactMap(\.record))
+        return ClosedRequestsSnapshot(fileName: "SimpleOne", importedAt: Date(), records: records)
     }
 
     private func incrementalWatermark(userID: String, scope: ClosedRequestsSyncScope) -> ClosedRequestsSyncCursor? {
