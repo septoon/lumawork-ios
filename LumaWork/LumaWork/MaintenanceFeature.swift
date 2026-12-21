@@ -276,6 +276,7 @@ struct MaintenanceScreen: View {
     @State private var vehicleFlow: VehicleFlow?
 
     var body: some View {
+        let selectedRecords = recordsForSelectedVehicle
         ZStack(alignment: .top) {
             AutoScreenBackdrop()
 
@@ -295,7 +296,7 @@ struct MaintenanceScreen: View {
                                 AppNoticeBanner(text: errorMessage, tint: AppTheme.dangerTint, isCritical: true)
                             }
 
-                            maintenanceOverview
+                            maintenanceOverview(selectedRecords)
 
                             if let errorMessage = store.errorMessage {
                                 AppNoticeBanner(text: errorMessage, tint: AppTheme.dangerTint, isCritical: true)
@@ -430,13 +431,14 @@ struct MaintenanceScreen: View {
         }
     }
 
-    private var selectedRecords: [MaintenanceRecord] {
+    private var recordsForSelectedVehicle: [MaintenanceRecord] {
         guard let vehicleID = vehicleStore.selectedVehicleID else { return [] }
         return store.records.filter { $0.vehicleID == vehicleID || ($0.vehicleID == nil && vehicleStore.vehicles.count == 1) }
     }
 
-    private var maintenanceOverview: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private func maintenanceOverview(_ selectedRecords: [MaintenanceRecord]) -> some View {
+        let totalMaintenanceCost = selectedRecords.compactMap(\.totalCost).reduce(0, +)
+        return VStack(alignment: .leading, spacing: 12) {
             Label("ОБСЛУЖИВАНИЕ", systemImage: "wrench.and.screwdriver")
                 .font(.caption.weight(.bold))
                 .tracking(0.8)
@@ -476,10 +478,6 @@ struct MaintenanceScreen: View {
                 .padding(.top, 2)
             }
         }
-    }
-
-    private var totalMaintenanceCost: Double {
-        selectedRecords.compactMap(\.totalCost).reduce(0, +)
     }
 
     private func maintenanceMetric(_ label: String, _ value: String) -> some View {

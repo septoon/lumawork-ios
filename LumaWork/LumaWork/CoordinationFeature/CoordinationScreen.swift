@@ -36,25 +36,12 @@ struct CoordinationScreen: View {
             && store.sessionID == simpleOneSessionID
     }
 
-    private var visibleEngineers: [CoordinationEngineer] {
-        guard hasCurrentScope else { return [] }
-        return store.engineers
-    }
-
-    private var visibleRequestCount: Int {
-        visibleEngineers.reduce(0) { $0 + $1.requestCount }
-    }
-
-    private var visibleEngineerCount: Int {
-        visibleEngineers.lazy.filter { !$0.isUnassigned }.count
-    }
-
     private var hasCurrentReturnEquipmentScope: Bool {
         simpleOneStore.isAuthorized
             && store.returnEquipmentSessionID == simpleOneSessionID
     }
 
-    private var visibleReturnEquipmentRequests: [SimpleOneRequestRecord] {
+    private var sortedReturnEquipmentRequests: [SimpleOneRequestRecord] {
         guard hasCurrentReturnEquipmentScope else { return [] }
         return store.returnEquipmentRequests.sorted { lhs, rhs in
             let lhsDate = lhs.registeredDate ?? .distantPast
@@ -163,10 +150,11 @@ struct CoordinationScreen: View {
 
     @ViewBuilder
     private var distributionContent: some View {
+        let visibleEngineers = hasCurrentScope ? store.engineers : []
         CoordinationRegionSummaryCard(
             region: selectedRegion,
-            engineerCount: visibleEngineerCount,
-            requestCount: visibleRequestCount,
+            engineerCount: visibleEngineers.lazy.filter { !$0.isUnassigned }.count,
+            requestCount: visibleEngineers.reduce(0) { $0 + $1.requestCount },
             lastUpdatedAt: hasCurrentScope ? store.lastUpdatedAt : nil,
             isLoading: !hasCurrentScope || store.isLoading,
             onSelect: selectRegion
@@ -224,6 +212,7 @@ struct CoordinationScreen: View {
 
     @ViewBuilder
     private var returnEquipmentContent: some View {
+        let visibleReturnEquipmentRequests = sortedReturnEquipmentRequests
         CoordinationReturnEquipmentSummary(
             userName: currentSimpleOneUserName,
             requestCount: visibleReturnEquipmentRequests.count,
@@ -615,7 +604,7 @@ private struct CoordinationEngineerRequestsScreen: View {
             && store.sessionID == coordinationSessionID
     }
 
-    private var requests: [SimpleOneRequestRecord] {
+    private var engineerRequests: [SimpleOneRequestRecord] {
         guard hasCurrentScope else { return [] }
         return store.requests(for: engineerID)
     }
@@ -638,6 +627,7 @@ private struct CoordinationEngineerRequestsScreen: View {
 
     var body: some View {
         AppScreen {
+            let requests = engineerRequests
             HStack(spacing: 12) {
                 Image(systemName: "mappin.and.ellipse")
                     .font(.headline.weight(.semibold))
@@ -767,7 +757,7 @@ private struct CoordinationEngineerRequestsScreen: View {
 
     private func loadStatuses() async {
         guard simpleOneStore.isAuthorized, hasCurrentScope else { return }
-        let recordsToLoad = simpleOneStore.coordinationRequestsRequiringDetails(requests)
+        let recordsToLoad = simpleOneStore.coordinationRequestsRequiringDetails(engineerRequests)
         guard !recordsToLoad.isEmpty else { return }
 
         let loadID = UUID()

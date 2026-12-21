@@ -242,8 +242,7 @@ final class ClientPersonalCommentsStore {
         self.api = api
     }
 
-    func reconcileArchiveAccess() {
-        let access = try? SimpleOneProtectedAccess.capture()
+    func reconcileArchiveAccess(_ access: SimpleOneAccessSnapshot?) {
         let owner = access.flatMap { SimpleOneProtectedAccess.archiveOwner(for: $0) }
         guard archiveAccess != access || archiveOwner != owner else { return }
         refreshTask?.cancel()
@@ -267,7 +266,7 @@ final class ClientPersonalCommentsStore {
     }
 
     func comment(forTIN rawTIN: String, address: String = "", terminalID: String = "") -> ClientPersonalComment? {
-        guard let archiveAccess, (try? SimpleOneProtectedAccess.capture()) == archiveAccess,
+        guard archiveOwner != nil, archiveAccess?.generation == SimpleOneSessionKeychain.generation,
               let id = matchingIndex.selectedID(tin: rawTIN, address: address, terminalID: terminalID) else {
             return nil
         }

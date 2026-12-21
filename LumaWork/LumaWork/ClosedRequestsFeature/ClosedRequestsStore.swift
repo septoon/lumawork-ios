@@ -17,6 +17,16 @@ final class ClosedRequestsStore {
     @ObservationIgnored private var snapshotLoad: Task<Void, Never>?
     private(set) var archiveSessionRevision: UInt64 = 0
 
+    // Only for rendering already reconciled data. Operations validate the full
+    // snapshot against Keychain via hasArchiveAccess / validateArchiveSession.
+    var isArchiveVisible: Bool {
+        archiveOwner != nil && archiveAccess?.generation == SimpleOneSessionKeychain.generation
+    }
+
+    var visibleSnapshot: ClosedRequestsSnapshot? {
+        isArchiveVisible ? storedSnapshot : nil
+    }
+
     var hasArchiveAccess: Bool {
         guard let archiveAccess, archiveOwner != nil else { return false }
         return (try? SimpleOneProtectedAccess.capture()) == archiveAccess
@@ -43,7 +53,10 @@ final class ClosedRequestsStore {
     @ObservationIgnored private var closedSyncCheckpointAt: Date?
 
     func reconcileArchiveAccess() {
-        let access = try? SimpleOneProtectedAccess.capture()
+        reconcileArchiveAccess(try? SimpleOneProtectedAccess.capture())
+    }
+
+    func reconcileArchiveAccess(_ access: SimpleOneAccessSnapshot?) {
         let owner = access.flatMap { SimpleOneProtectedAccess.archiveOwner(for: $0) }
         guard archiveAccess != access || archiveOwner != owner else { return }
         cancelClosedRequestsSync()

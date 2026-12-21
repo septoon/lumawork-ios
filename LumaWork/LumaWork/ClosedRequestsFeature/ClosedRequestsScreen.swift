@@ -209,10 +209,10 @@ struct ClosedRequestsScreen: View {
                         spreadsheetImportSession = store.archiveSessionRevision
                         isSpreadsheetImporterPresented = true
                     } label: {
-                        Label(store.snapshot == nil ? "Загрузить заявки" : "Обновить заявки", systemImage: "checklist.checked")
+                        Label(store.visibleSnapshot == nil ? "Загрузить заявки" : "Обновить заявки", systemImage: "checklist.checked")
                     }
                     .disabled(
-                        !store.hasArchiveAccess
+                        !store.isArchiveVisible
                             || store.isImporting
                             || store.isLoadingSnapshot
                             || store.isDeleting
@@ -226,7 +226,7 @@ struct ClosedRequestsScreen: View {
                     } label: {
                         Label("Экспорт заявок XLSX", systemImage: "square.and.arrow.up")
                     }
-                    .disabled(store.records.isEmpty)
+                    .disabled(store.visibleSnapshot?.records.isEmpty ?? true)
 
                     closedRequestsCleanupMenuItems
                 } label: {
@@ -541,7 +541,7 @@ private extension ClosedRequestsScreen {
                 Label("Удалить все закрытые заявки", systemImage: "trash")
             }
             .disabled(
-                store.records.isEmpty
+                (store.visibleSnapshot?.records.isEmpty ?? true)
                     || store.isLoadingSnapshot
                     || store.isDeleting
                     || store.isRefreshingVerifiedArchive
@@ -708,7 +708,7 @@ private extension ClosedRequestsScreen {
     }
 
     var canRestoreClosedArchive: Bool {
-        simpleOneStore.isAuthorized && store.hasArchiveAccess && !store.isLoadingSnapshot
+        simpleOneStore.isAuthorized && store.isArchiveVisible && !store.isLoadingSnapshot
             && !store.isImporting && !store.isDeleting && !store.isRefreshingVerifiedArchive
     }
 

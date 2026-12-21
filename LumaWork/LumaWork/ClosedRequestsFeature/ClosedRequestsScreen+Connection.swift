@@ -185,7 +185,8 @@ extension ClosedRequestsScreen {
     }
 
     var closedRequests: [ClosedRequestRecord] {
-        closedRequestsCache.isEmpty ? store.records : closedRequestsCache
+        guard store.isArchiveVisible else { return [] }
+        return closedRequestsCache.isEmpty ? store.visibleSnapshot?.records ?? [] : closedRequestsCache
     }
 
     func exportClosedRequests() {

@@ -775,7 +775,7 @@ struct HomeScreen: View {
             isRoutesArchivePresented ? "archive-open" : "archive-closed",
             routeStore.isLoadingRemote ? "remote-loading" : "remote-ready",
             closedRequestsStore.isLoadingSnapshot ? "requests-loading" : "requests-ready",
-            "\(closedRequestsStore.snapshot?.importedAt.timeIntervalSinceReferenceDate ?? 0)"
+            "\(closedRequestsStore.visibleSnapshot?.importedAt.timeIntervalSinceReferenceDate ?? 0)"
         ].joined(separator: "|")
     }
 

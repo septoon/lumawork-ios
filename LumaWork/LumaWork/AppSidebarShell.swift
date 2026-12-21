@@ -890,13 +890,14 @@ private struct AppSidebarSurfaceModifier: AnimatableModifier {
                 .strokeBorder(AppSidebarChrome.surfaceBorder, lineWidth: 0.5)
                 .opacity(isSeparated ? 1 : 0)
             }
-            .compositingGroup()
-            .shadow(
-                color: isSeparated ? AppSidebarChrome.surfaceShadow : .clear,
-                radius: 22,
-                x: -7,
-                y: 0
-            )
+            .background {
+                if isSeparated {
+                    // Cast the shadow from the outline, without compositing the scrolling screen.
+                    RoundedRectangle(cornerRadius: AppSidebarChrome.screenCornerRadius, style: .continuous)
+                        .fill(AppSidebarChrome.background)
+                        .shadow(color: AppSidebarChrome.surfaceShadow, radius: 22, x: -7, y: 0)
+                }
+            }
     }
 }
 

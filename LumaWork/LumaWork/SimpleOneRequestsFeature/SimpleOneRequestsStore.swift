@@ -53,7 +53,7 @@ final class SimpleOneRequestsStore {
     ) {
         self.notificationCoordinator = notificationCoordinator
         username = UserDefaults.standard.string(forKey: usernameStorageKey) ?? ""
-        reconcileStoredAuthorization()
+        reconcileStoredAuthorization(try? SimpleOneProtectedAccess.capture())
         if automaticallyRefresh, authKey != nil {
             Task {
                 await bootstrapStoredSession()
@@ -61,10 +61,16 @@ final class SimpleOneRequestsStore {
         }
     }
 
-    var isAuthorized: Bool { browserAuthKey != nil }
+    // SwiftUI reads this on every render. Keychain changes rotate the generation
+    // before notifying the stores, even when a login reuses the same key.
+    var authorizedSessionID: UUID? {
+        guard authKey != nil, sessionGeneration == SimpleOneSessionKeychain.generation else { return nil }
+        return sessionGeneration
+    }
 
-    func reconcileStoredAuthorization() {
-        let access = try? SimpleOneProtectedAccess.capture()
+    var isAuthorized: Bool { authorizedSessionID != nil }
+
+    func reconcileStoredAuthorization(_ access: SimpleOneAccessSnapshot?) {
         let owner = access.flatMap { SimpleOneProtectedAccess.archiveOwner(for: $0) }
         guard sessionGeneration != access?.generation || authKey != access?.authKey || archiveOwner != owner else { return }
         clearRequestState()
@@ -77,11 +83,13 @@ final class SimpleOneRequestsStore {
         }
     }
 
-    var browserAuthKey: String? {
-        guard let authKey, sessionGeneration == SimpleOneSessionKeychain.generation,
-              (try? SimpleOneProtectedAccess.capture())?.authKey == authKey else { return nil }
-        return authKey
+    private var validatedAccess: SimpleOneAccessSnapshot? {
+        guard let authKey, isAuthorized,
+              let access = try? SimpleOneProtectedAccess.capture(), access.authKey == authKey else { return nil }
+        return access
     }
+
+    var browserAuthKey: String? { validatedAccess?.authKey }
 
     func resolveCurrentUser(authKey: String) async throws -> SimpleOneUser {
         let access = try SimpleOneProtectedAccess.capture()
@@ -148,8 +156,9 @@ final class SimpleOneRequestsStore {
             try SimpleOneSessionKeychain.saveAuthKey(authKey)
             attempt = try SimpleOneProtectedAccess.loginAttempt()
             UserDefaults.standard.set(trimmedUsername, forKey: usernameStorageKey)
-            reconcileStoredAuthorization()
-            try confirmCurrentUser(fetchedUser, access: SimpleOneProtectedAccess.capture())
+            let access = try SimpleOneProtectedAccess.capture()
+            reconcileStoredAuthorization(access)
+            try confirmCurrentUser(fetchedUser, access: access)
             try await refreshRequests(authKey: authKey)
             try SimpleOneProtectedAccess.validateLoginAttempt(attempt)
             notice = "SimpleOne подключен."
@@ -177,7 +186,7 @@ final class SimpleOneRequestsStore {
     }
 
     func refresh(showsNetworkBanner: Bool = true) async {
-        guard let authKey = browserAuthKey else {
+        guard let access = validatedAccess else {
             errorMessage = SimpleOneServiceError.missingCredentials.errorDescription
             return
         }
@@ -187,7 +196,7 @@ final class SimpleOneRequestsStore {
             return
         }
 
-        guard let access = try? SimpleOneProtectedAccess.capture() else { return }
+        let authKey = access.authKey
         isLoading = true
         errorMessage = nil
         notice = nil
@@ -417,10 +426,10 @@ final class SimpleOneRequestsStore {
         region: CoordinationRegion,
         includesDetails: Bool = true
     ) async throws -> [SimpleOneRequestRecord] {
-        guard let authKey = browserAuthKey else {
+        guard let access = validatedAccess else {
             throw SimpleOneServiceError.missingCredentials
         }
-        let access = try SimpleOneProtectedAccess.capture()
+        let authKey = access.authKey
 
         do {
             let listedRequests = try await service.fetchCoordinationRequests(
@@ -524,7 +533,7 @@ final class SimpleOneRequestsStore {
         allowsCachedFallback: Bool = true,
         persistsCache: Bool = true
     ) async throws -> SimpleOneRequestRecord {
-        guard let authKey = browserAuthKey else {
+        guard let access = validatedAccess else {
             throw SimpleOneServiceError.missingCredentials
         }
 
@@ -533,7 +542,7 @@ final class SimpleOneRequestsStore {
             return preservingAssignedUserID(in: cached.record, fallback: record)
         }
 
-        let access = try SimpleOneProtectedAccess.capture()
+        let authKey = access.authKey
         let taskKey = "\(access.generation)|\(record.id)|\(record.sysUpdatedAt ?? "")"
         if let existingTask = detailedRequestTasks[taskKey] {
             return try await existingTask.value

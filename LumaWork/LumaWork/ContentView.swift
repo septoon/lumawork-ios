@@ -58,7 +58,7 @@ struct ContentView: View {
                 do { try await Task.sleep(for: .seconds(30)) } catch { return }
             }
         }
-        .task(id: "closed-archive|\(scenePhase)|\(sessionStore.isOfflineMode)|\(stores.simpleOneStore.browserAuthKey?.hashValue ?? 0)") {
+        .task(id: "closed-archive|\(scenePhase)|\(sessionStore.isOfflineMode)|\(stores.simpleOneStore.authorizedSessionID?.uuidString ?? "")") {
             guard scenePhase == .active, !sessionStore.isOfflineMode, stores.simpleOneStore.isAuthorized else { return }
             await stores.runClosedRequestsAutomaticSync()
         }
@@ -192,6 +192,7 @@ struct ContentView: View {
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
+                stores.synchronizeProtectedAccess()
                 if let userID = stores.simpleOneStore.currentUser?.sysID {
                     stores.workStatistics.resumePending(sourceUserID: userID)
                 }
