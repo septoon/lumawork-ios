@@ -183,8 +183,16 @@ nonisolated struct SimpleOneRequestsService: Sendable {
         let items = try await fetchAllTimeReportItems(
             condition: timeReportCondition(),
             authKey: authKey,
+            columns: Self.timeReportExportColumns,
             onProgress: onProgress
         )
+
+        // A personalized list can omit travel fields. Let the XLSX fallback load them.
+        if let first = items.first,
+           first["travel_time"] == nil,
+           first["travel_time_hours"] == nil || first["travel_time_minutes"] == nil {
+            throw SimpleOneServiceError.invalidResponse
+        }
 
         var seenIDs = Set<String>()
         return items
