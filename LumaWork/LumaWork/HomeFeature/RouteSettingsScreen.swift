@@ -6,6 +6,8 @@ struct RouteSettingsScreen: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var mapsProviderDraft: RouteMapsProvider?
+    @State private var startChoice = ""
+    @State private var finishChoice = ""
     @State private var warehouseDraft: String?
     @State private var homeDraft: String?
     @State private var distanceDrafts: [RouteMileageField: String] = [:]
@@ -69,6 +71,26 @@ struct RouteSettingsScreen: View {
                     : "Введите пробег дня вручную перед отправкой отчёта.")
                     .font(.caption)
                     .foregroundStyle(AppTheme.mutedTint)
+            }
+
+            AppSectionHeader(title: "Новые маршруты")
+            AppCard {
+                VStack {
+                    Picker("Старт", selection: $startChoice) {
+                        Text("По предыдущему финишу").tag("")
+                        Text("Склад").tag("warehouse")
+                        Text("Дом").tag("home")
+                    }
+                    Divider()
+                    Picker("Финиш", selection: $finishChoice) {
+                        Text("Склад").tag("warehouse")
+                        Text("Дом").tag("home")
+                    }
+                }
+            }
+            .onAppear {
+                startChoice = UserDefaults.standard.string(forKey: routeStore.preferenceKey + "start") ?? ""
+                finishChoice = UserDefaults.standard.string(forKey: routeStore.preferenceKey + "finish") ?? "warehouse"
             }
 
             AppSectionHeader(title: "Адреса")
@@ -173,6 +195,11 @@ struct RouteSettingsScreen: View {
             if let homeDraft, homeDraft != original.homeAddress {
                 changes["routeHomeAddress"] = homeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
             }
+            if (startChoice == "home" || finishChoice == "home"),
+               (homeDraft ?? original.homeAddress).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                saveError = "Укажите адрес дома."
+                return
+            }
             let selectedMapsProvider = mapsProvider
             if !changes.isEmpty {
                 await sessionStore.saveProfile(profile, routeSettingsChanges: changes)
@@ -185,6 +212,8 @@ struct RouteSettingsScreen: View {
             settings.warehouseAddress = changes["routeWarehouseAddress"] ?? settings.warehouseAddress
             settings.homeAddress = changes["routeHomeAddress"] ?? settings.homeAddress
             settings.mapsProvider = selectedMapsProvider
+            UserDefaults.standard.set(startChoice, forKey: routeStore.preferenceKey + "start")
+            UserDefaults.standard.set(finishChoice, forKey: routeStore.preferenceKey + "finish")
             routeStore.updateRouteSettings(settings)
             dismiss()
         }

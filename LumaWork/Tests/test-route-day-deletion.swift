@@ -7,6 +7,7 @@ struct RouteDayDeletionTests {
         testPreviousDayEndpoint()
         testScopedDeletion()
         testSameDayWorkTypeStart()
+        testMonthlyOverrideAndDefaults()
         let emptyRouteSuite = "route-stop-delete-tests-\(UUID().uuidString)"
         let emptyRouteDefaults = UserDefaults(suiteName: emptyRouteSuite)!
         defer { emptyRouteDefaults.removePersistentDomain(forName: emptyRouteSuite) }
@@ -92,6 +93,30 @@ struct RouteDayDeletionTests {
             precondition(!arm.autoImportClosedRequestsIfEmpty(requests), "Closed requests remain POS-only")
         }
         print("PASS: whole-day/scoped deletion permits closed request reimport; draft survives reload and does not restore the sent report")
+    }
+
+    static func testMonthlyOverrideAndDefaults() {
+        let suite = "route-defaults-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = RouteLocalStorage(defaults: defaults)
+        storage.saveSettings(RouteSettings(warehouseAddress: "Склад", homeAddress: "Дом"))
+        storage.savePeriodStartOdometer(215348, for: "2026-12")
+        var old = storage.newDay(for: "2026-12-01")
+        old.periodStartOdometer = 213210
+        old.sent = true
+        storage.saveDay(old, immediately: true)
+        let reopened = RouteLocalStorage(defaults: defaults)
+        precondition(reopened.loadDay(old.date).periodStartOdometer == 215348)
+        for start in RouteEndpointKind.allCases {
+            for finish in RouteEndpointKind.allCases {
+                defaults.set(start.rawValue, forKey: storage.preferenceKey + "start")
+                defaults.set(finish.rawValue, forKey: storage.preferenceKey + "finish")
+                let day = reopened.newDay(for: "2026-12-02")
+                precondition(day.stops.first?.address == start.title)
+                precondition(day.stops.last?.address == finish.title)
+            }
+        }
     }
 
     static func testSameDayWorkTypeStart() {

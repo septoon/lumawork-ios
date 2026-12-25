@@ -307,6 +307,9 @@ struct RouteMonthlyMileage: Hashable {
                     if var remote {
                         remote.sent = true
                         self.hasAutomaticStart = false
+                        if let local = self.storage.loadPeriodStartOdometer(for: self.selectedMonthKey) {
+                            remote.periodStartOdometer = local
+                        }
                         self.record = remote
                         self.storage.saveDay(remote)
                         if let distanceKm = remote.distanceKm {
@@ -420,13 +423,23 @@ struct RouteMonthlyMileage: Hashable {
         persistCurrentRecord()
     }
 
-    func updatePeriodStartOdometer(_ value: String) {
-        manualOdometerMonths.insert(selectedMonthKey)
+    var preferenceKey: String { storage.preferenceKey }
+
+    func monthlyStart(_ month: String) -> Int? {
+        guard manualOdometerMonths.contains(month) else { return nil }
+        return storage.loadPeriodStartOdometer(for: month)
+    }
+
+    func updatePeriodStartOdometer(_ value: String, month: String? = nil) {
+        let key = month ?? selectedMonthKey
+        manualOdometerMonths.insert(key)
         UserDefaults.standard.set(Array(manualOdometerMonths), forKey: manualOdometerKey)
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let odometer = trimmed.isEmpty ? nil : Int(trimmed)
-        storage.savePeriodStartOdometer(odometer, for: selectedMonthKey)
+        storage.savePeriodStartOdometer(odometer, for: key)
+        guard key == selectedMonthKey else { return }
         record.periodStartOdometer = odometer
+        if month != nil && record.sent { return }
         record.sent = false
         persistCurrentRecord()
     }

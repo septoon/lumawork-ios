@@ -871,6 +871,7 @@ private extension GsmReportResponse {
 
 struct GsmReportScreen: View {
     @State var store: GsmReportStore
+    private let routeStore: HomeRouteStore?
     @State private var selectedYear: Int
     @State private var selectedMonth: Int
     @State private var odometer = ""
@@ -884,12 +885,15 @@ struct GsmReportScreen: View {
 
     init(
         store: GsmReportStore,
+        routeStore: HomeRouteStore? = nil,
+        initialMonth: Date? = nil,
         calendar: Calendar = .current,
         now: Date = .now,
         onFinished: @escaping () -> Void = {}
     ) {
         _store = State(initialValue: store)
-        let components = calendar.dateComponents([.year, .month], from: now)
+        self.routeStore = routeStore
+        let components = calendar.dateComponents([.year, .month], from: initialMonth ?? now)
         _selectedYear = State(initialValue: components.year ?? 2026)
         _selectedMonth = State(initialValue: components.month ?? 1)
         self.onFinished = onFinished
@@ -956,7 +960,12 @@ struct GsmReportScreen: View {
                     .disabled(store.isSending)
 
                     VStack(alignment: .leading, spacing: 7) {
-                        GsmOdometerField(title: "Стартовый одометр, км", text: $odometer, placeholder: valuesReady ? "Введите пробег" : "Загрузка…")
+                        GsmOdometerField(title: "Стартовый одометр, км", text: Binding(get: { odometer }, set: { value in
+                            odometer = value
+                            if value.isEmpty || Int32(value) != nil {
+                                routeStore?.updatePeriodStartOdometer(value, month: month)
+                            }
+                        }), placeholder: valuesReady ? "Введите пробег" : "Загрузка…")
                             .disabled(!valuesReady || store.isSending)
                         if valuesReady, odometerLoadFailed {
                             Text("Не удалось загрузить одометр. Введите пробег вручную.")
@@ -971,7 +980,12 @@ struct GsmReportScreen: View {
                     }
 
                     VStack(alignment: .leading, spacing: 7) {
-                        GsmOdometerField(title: "Одометр на конец месяца, км", text: $endOdometerText)
+                        GsmOdometerField(title: "Одометр на конец месяца, км", text: Binding(get: { endOdometerText }, set: { value in
+                            endOdometerText = value
+                            if let key = routeStore?.preferenceKey, value.isEmpty || Int32(value) != nil {
+                                UserDefaults.standard.set(value, forKey: key + "end." + month)
+                            }
+                        }))
                             .disabled(!valuesReady || store.isSending)
                         if valuesReady, !endOdometerText.isEmpty, endOdometer == nil {
                             Text("Введите значение до 2 147 483 647 км.")
@@ -1060,8 +1074,8 @@ struct GsmReportScreen: View {
         .task(id: month) {
             // Returning from day editing must keep both monthly fields intact.
             guard loadedOdometerMonth != month else { return }
-            endOdometerText = ""
-            odometer = ""
+            endOdometerText = routeStore.flatMap { UserDefaults.standard.string(forKey: $0.preferenceKey + "end." + month) } ?? ""
+            odometer = routeStore?.monthlyStart(month).map(String.init) ?? ""
             dailyMileage = []
             suggestedStart = nil
             mileageError = nil
@@ -1072,9 +1086,10 @@ struct GsmReportScreen: View {
     private func loadInputs(_ month: String) async {
         loadedOdometerMonth = nil
         do {
-            let inputs = try await store.reportInputs(for: month)
+            let preview = GsmMileagePreview(startOdometer: Int(odometer), endOdometer: Int(endOdometerText))
+            let inputs = try await store.reportInputs(for: month, preview: preview)
             guard !Task.isCancelled, monthKey == month else { return }
-            applyInputs(inputs, preview: GsmMileagePreview())
+            applyInputs(inputs, preview: preview)
             odometerLoadFailed = false
         } catch {
             guard !Task.isCancelled, monthKey == month else { return }
@@ -1103,6 +1118,9 @@ struct GsmReportScreen: View {
             month: month, startOdometer: startOdometer, endOdometer: endOdometer, useSuggestedStart: useSuggestedStart
         ) {
         case let .success(message):
+            if routeStore?.monthlyStart(month) != startOdometer {
+                routeStore?.updatePeriodStartOdometer(String(startOdometer), month: month)
+            }
             AppBannerCenter.shared.show(message, style: .success)
             onFinished()
         case let .failure(message):

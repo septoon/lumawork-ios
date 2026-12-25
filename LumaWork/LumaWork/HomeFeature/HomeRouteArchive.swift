@@ -176,6 +176,8 @@ struct RouteArchiveScreen: View {
         NavigationLink {
             GsmReportScreen(
                 store: gsmReportStore,
+                routeStore: routeStore,
+                initialMonth: displayedMonth,
                 onFinished: dismiss.callAsFunction
             )
         } label: {
@@ -286,6 +288,7 @@ struct RouteArchiveScreen: View {
             return routeStore.record.periodStartOdometer
         }
 
+        if let saved = routeStore.monthlyStart(displayedMonthKey) { return saved }
         return displayedMonthRecords.lazy.compactMap { record in
             record.reportedPeriodStartOdometer ?? record.periodStartOdometer
         }.first

@@ -27,6 +27,12 @@ struct RouteQueueItem: Codable, Hashable {
 
 final class RouteLocalStorage {
     private let daysKey = "route.pwa.days"
+    let preferenceKey: String
+
+    func endpointDefault(_ role: String) -> RouteEndpointKind? {
+        defaults.string(forKey: preferenceKey + role).flatMap(RouteEndpointKind.init(rawValue:))
+    }
+
     private let queueKey = "route.pwa.queue"
     private let settingsKey = "route.pwa.settings"
     private let periodStartOdometerKey = "route.pwa.period-start-odometers"
@@ -45,6 +51,7 @@ final class RouteLocalStorage {
 
     init(defaults: UserDefaults = .standard, cacheID: String? = nil) {
         self.defaults = defaults
+        preferenceKey = "route.defaults." + (cacheID ?? "local") + "."
         self.pendingRestoresKey = "route.pending-restores." + (cacheID ?? "local")
         self.excludedDatesKey = "route.excluded-dates." + (cacheID ?? "local")
         self.coordinateKey = "route.confirmed-coordinates." + (cacheID ?? "local")
@@ -109,7 +116,13 @@ final class RouteLocalStorage {
         let home = settings.homeAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         let finish = previous?.stops.last?.address.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let start: RouteEndpointKind = !home.isEmpty && finish.compare(home, options: .caseInsensitive) == .orderedSame ? .home : .warehouse
-        return Self.defaultDay(for: date, workType: workType, settings: settings, startKind: start)
+        var day = Self.defaultDay(for: date, workType: workType, settings: settings, startKind: start)
+        for (role, index) in [("start", 0), ("finish", day.stops.count - 1)] {
+            if let kind = endpointDefault(role), !settings.address(for: kind).isEmpty {
+                day.stops[index].address = settings.address(for: kind)
+            }
+        }
+        return day
     }
 
     private static func isWorkingDay(_ day: RouteDayRecord) -> Bool {
@@ -123,7 +136,7 @@ final class RouteLocalStorage {
         var all = loadAllDays()
         let settings = loadSettings()
         let monthKey = Self.monthKey(for: record.date)
-        if let periodStartOdometer = record.periodStartOdometer {
+        if loadPeriodStartOdometer(for: monthKey) == nil, let periodStartOdometer = record.periodStartOdometer {
             savePeriodStartOdometer(periodStartOdometer, for: monthKey)
         }
         if let distanceKm = record.distanceKm {
