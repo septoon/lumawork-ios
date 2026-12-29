@@ -13,6 +13,7 @@ struct AppUser: Codable, Hashable {
 }
 
 enum AdminPermission: String, CaseIterable, Codable, Hashable, Identifiable {
+    case manageCalls = "calls.manage"
     case viewOverview = "overview.view"
     case viewAuditLog = "audit.view"
     case viewGsmTemplate = "gsmTemplate.view"
@@ -51,6 +52,7 @@ enum AdminPermission: String, CaseIterable, Codable, Hashable, Identifiable {
         switch self {
         case .viewOverview: "Сводка админки"
         case .viewAuditLog: "Журнал действий"
+        case .manageCalls: "Настройка звонков"
         case .viewGsmTemplate: "Просмотр шаблона ГСМ"
         case .replaceGsmTemplate: "Замена шаблона ГСМ"
         case .viewUsers: "Просмотр пользователей"
@@ -87,6 +89,7 @@ enum AdminPermission: String, CaseIterable, Codable, Hashable, Identifiable {
         switch self {
         case .viewOverview: "Состояние API, БД и файлового хранилища"
         case .viewAuditLog: "История изменений пользователей и изображений"
+        case .manageCalls: "Редактирование и применение шаблонов звонков"
         case .viewGsmTemplate: "Просмотр и скачивание шаблона ГСМ-отчёта"
         case .replaceGsmTemplate: "Проверка и установка нового XLTX-шаблона"
         case .viewUsers: "Список и карточки пользователей"
@@ -121,7 +124,7 @@ enum AdminPermission: String, CaseIterable, Codable, Hashable, Identifiable {
 
     var group: AdminPermissionGroup {
         switch self {
-        case .viewOverview, .viewAuditLog, .viewGsmTemplate, .replaceGsmTemplate: .overview
+        case .manageCalls, .viewOverview, .viewAuditLog, .viewGsmTemplate, .replaceGsmTemplate: .overview
         case .viewUsers, .notifyUsers, .editUsers, .revokeUserSessions, .sendUserReports, .blockUsers, .manageUserPermissions, .deleteUsers: .users
         case .viewImages, .createImages, .editImages, .deleteImages: .images
         case .viewFeedback, .manageFeedback: .feedback
@@ -173,7 +176,7 @@ extension AppUser {
         guard isAdminRole else { return [] }
         guard let adminPermissions else {
             // Backward compatibility for a Keychain session saved before granular permissions existed.
-            return Set(AdminPermission.allCases.filter { !$0.rawValue.hasPrefix("news.") })
+            return Set(AdminPermission.allCases.filter { !$0.rawValue.hasPrefix("news.") && $0 != .manageCalls })
         }
         return Set(adminPermissions.compactMap(AdminPermission.init(rawValue:)))
     }

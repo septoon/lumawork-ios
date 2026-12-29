@@ -77,6 +77,15 @@ struct ActiveSimpleOneRequestData {
         infoValues = values
     }
 
+    func multicardCall(terminal: String, settings: CallSettings?) -> MulticardCall? {
+        MulticardCall(terminal: terminal, requests: [
+            record.incomingNumber, infoValue("Номер заявки Мультикарты"), record.shortDescription
+        ], type: firstMeaningful([tableValue("Тип заявки"), record.requestType, infoValue("Тип заявки")]), fields: [
+            "number": record.number, "model": installModel,
+            "pos": firstMeaningful([tableValue("Оборудование POS"), infoValue("Оборудование POS")]), "pin": firstMeaningful([tableValue("Оборудование Pin Pad"), infoValue("Оборудование Pin Pad")])
+        ], settings: settings)
+    }
+
     var requestNumber: String {
         firstMeaningful([
             record.incomingNumber,

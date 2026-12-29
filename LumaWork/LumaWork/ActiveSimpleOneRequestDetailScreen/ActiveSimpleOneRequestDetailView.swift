@@ -20,6 +20,7 @@ struct ActiveSimpleOneRequestDetailScreen: View {
     @State private var chatQuestionsNotice: String?
     @State private var browserDestination: SimpleOneBrowserDestination?
     @State private var companyLookupSelection: CompanyLookupSelection?
+    @State private var callSettings = CallService.cached
     @State private var isHistoryPresented = false
 
     init(
@@ -134,6 +135,12 @@ struct ActiveSimpleOneRequestDetailScreen: View {
         .sheet(item: $companyLookupSelection) { selection in
             CompanyLookupSheet(selection: selection, authToken: lumaWorkAuthToken)
         }
+        .task(id: record.id) {
+            if let token = lumaWorkAuthToken ?? LumaWorkSessionKeychain.readSession()?.token {
+                await CallService.refresh(token)
+                callSettings = CallService.cached
+            }
+        }
         .sheet(isPresented: $isHistoryPresented) {
             if let simpleOneStore {
                 TerminalRequestHistorySheet(
@@ -145,16 +152,39 @@ struct ActiveSimpleOneRequestDetailScreen: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if let simpleOneStore {
-                    Button {
-                        AppHaptics.trigger()
-                        isHistoryPresented = true
-                    } label: {
-                        Image(systemName: "clock.arrow.circlepath")
+                    HStack(spacing: 0) {
+                        if let call = data.multicardCall(terminal: terminal, settings: callSettings) {
+                            Menu {
+                                if let number = call.number(.merchant) {
+                                    Button("Звонок в ТСП") { dial(number) }
+                                }
+                                if let number = call.number(.coordinator) {
+                                    Button("Звонок координатору") { dial(number) }
+                                }
+                            } label: {
+                                Image(systemName: "phone.fill").frame(width: 44, height: 44)
+                            }
+                            .accessibilityLabel("Позвонить")
+                            Divider().frame(height: 18)
+                        }
+                        Button {
+                            AppHaptics.trigger()
+                            isHistoryPresented = true
+                        } label: {
+                            Image(systemName: "clock.arrow.circlepath").frame(width: 44, height: 44)
+                        }
+                        .disabled(!simpleOneStore.isAuthorized || SimpleOneTerminalHistory.normalizedTerminalID(terminal).isEmpty)
+                        .accessibilityLabel("История выездов")
                     }
-                    .disabled(!simpleOneStore.isAuthorized || SimpleOneTerminalHistory.normalizedTerminalID(terminal).isEmpty)
-                    .accessibilityLabel("История выездов")
+                    .font(.system(size: 18, weight: .medium))
+                    .tint(.mint)
                 }
             }
+        }
+        .alert("Номер скопирован", isPresented: $copiedCall) {
+            Button("ОК", role: .cancel) {}
+        } message: {
+            Text("Вставьте номер в приложение «Телефон» и проверьте паузы перед звонком.")
         }
         .navigationTitle("Детали")
         .navigationBarTitleDisplayMode(.inline)
@@ -238,6 +268,23 @@ struct ActiveSimpleOneRequestDetailScreen: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @State private var copiedCall = false
+
+    private func dial(_ number: String) {
+        if let url = URL(string: "tel:" + number), url.absoluteString == "tel:" + number {
+            openURL(url) { accepted in
+                if !accepted { copyCall(number) }
+            }
+        } else {
+            copyCall(number)
+        }
+    }
+
+    private func copyCall(_ number: String) {
+        UIPasteboard.general.string = number
+        copiedCall = true
     }
 
     private var warehouseTerminalID: String {

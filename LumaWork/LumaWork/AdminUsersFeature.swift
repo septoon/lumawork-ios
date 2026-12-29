@@ -522,6 +522,7 @@ struct AdminUsersScreen: View {
             || can(.viewUsers)
             || can(.viewImages)
             || can(.viewFeedback)
+            || can(.manageCalls)
             || can(.viewGsmTemplate)
             || can(.viewAssistant)
             || can(.viewAppAccess)
@@ -761,7 +762,7 @@ struct AdminUsersScreen: View {
                 }
             }
 
-            if can(.viewGsmTemplate) || can(.viewEngineerFiles) {
+            if can(.manageCalls) || can(.viewGsmTemplate) || can(.viewEngineerFiles) {
                 Section("Инструменты") {
                     if can(.viewEngineerFiles) {
                         NavigationLink {
@@ -779,6 +780,15 @@ struct AdminUsersScreen: View {
                         }
                     }
 
+                    if can(.manageCalls), let token {
+                        NavigationLink {
+                            CallEditor(token: token).navigationTitle("Настройка звонков")
+                                .navigationBarTitleDisplayMode(.inline)
+                        } label: {
+                            AdminNavigationRow(title: "Настройка звонков", subtitle: "Шаблоны, проверка и история",
+                                               systemImage: "phone.fill", tint: .mint)
+                        }
+                    }
                     if can(.viewGsmTemplate) {
                         NavigationLink {
                             gsmTemplateContent
