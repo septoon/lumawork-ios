@@ -10,6 +10,7 @@ struct ActiveSimpleOneRequestDetailScreen: View {
     var simpleOneStore: SimpleOneRequestsStore?
     var lumaWorkAuthToken: String?
     var personalComment: ClientPersonalComment?
+    var onAddPersonalComment: (() -> Void)?
     var onEditPersonalComment: ((ClientPersonalComment) -> Void)?
     var onOpenWarehouseRequests: ((String) -> Void)?
 
@@ -27,6 +28,7 @@ struct ActiveSimpleOneRequestDetailScreen: View {
         simpleOneStore: SimpleOneRequestsStore? = nil,
         lumaWorkAuthToken: String? = nil,
         personalComment: ClientPersonalComment? = nil,
+        onAddPersonalComment: (() -> Void)? = nil,
         onEditPersonalComment: ((ClientPersonalComment) -> Void)? = nil,
         onOpenWarehouseRequests: ((String) -> Void)? = nil
     ) {
@@ -35,6 +37,7 @@ struct ActiveSimpleOneRequestDetailScreen: View {
         self.simpleOneStore = simpleOneStore
         self.lumaWorkAuthToken = lumaWorkAuthToken
         self.personalComment = personalComment
+        self.onAddPersonalComment = onAddPersonalComment
         self.onEditPersonalComment = onEditPersonalComment
         self.onOpenWarehouseRequests = onOpenWarehouseRequests
         _data = State(initialValue: ActiveSimpleOneRequestData(record: record))
@@ -67,11 +70,7 @@ struct ActiveSimpleOneRequestDetailScreen: View {
                         AppNoticeBanner(text: issueEquipmentError, tint: AppTheme.dangerTint, isCritical: true)
                     }
 
-                    if let personalComment {
-                        ClientPersonalCommentBlock(comment: personalComment) {
-                            onEditPersonalComment?(personalComment)
-                        }
-                    }
+                    RequestPersonalCommentSection(comment: personalComment, onAdd: onAddPersonalComment, onEdit: onEditPersonalComment)
 
                     ActiveRequestDisclosureCard(
                         title: ActiveSimpleOneSection.task.title,

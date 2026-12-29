@@ -4,6 +4,9 @@ import SwiftUI
 struct SimpleOneRequestDetailScreen: View {
     let record: SimpleOneRequestRecord
     let lumaWorkAuthToken: String?
+    let personalComment: ClientPersonalComment?
+    let onAddPersonalComment: (() -> Void)?
+    let onEditPersonalComment: ((ClientPersonalComment) -> Void)?
     let onOpenWarehouseRequests: ((String) -> Void)?
 
     @State private var companyLookupSelection: CompanyLookupSelection?
@@ -11,10 +14,16 @@ struct SimpleOneRequestDetailScreen: View {
     init(
         record: SimpleOneRequestRecord,
         lumaWorkAuthToken: String? = nil,
+        personalComment: ClientPersonalComment? = nil,
+        onAddPersonalComment: (() -> Void)? = nil,
+        onEditPersonalComment: ((ClientPersonalComment) -> Void)? = nil,
         onOpenWarehouseRequests: ((String) -> Void)? = nil
     ) {
         self.record = record
         self.lumaWorkAuthToken = lumaWorkAuthToken
+        self.personalComment = personalComment
+        self.onAddPersonalComment = onAddPersonalComment
+        self.onEditPersonalComment = onEditPersonalComment
         self.onOpenWarehouseRequests = onOpenWarehouseRequests
     }
 
@@ -36,6 +45,7 @@ struct SimpleOneRequestDetailScreen: View {
             AppScreen(bottomContentPadding: 0) {
             AppCard {
                 AppSectionHeader(title: record.number, caption: record.state)
+                RequestPersonalCommentSection(comment: personalComment, onAdd: onAddPersonalComment, onEdit: onEditPersonalComment)
 
                 if !record.shortDescription.isEmpty {
                     AppSelectableText(text: record.shortDescription)

@@ -29,6 +29,7 @@ struct CompanyLookupSheet: View {
                     CompanyLookupSkeleton()
                 case .loaded(let company):
                     CompanyLookupContent(company: company)
+                        .textSelection(.enabled)
                 case .failed(let message):
                     CompanyLookupErrorView(message: message) {
                         retryID += 1
@@ -219,15 +220,11 @@ private struct CompanyLookupContent: View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
                 AppCard {
-                    Text(company.name)
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(AppTheme.ink)
+                    AppSelectableText(text: company.name, textStyle: .title3, weight: .bold)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     if let fullName = meaningful(company.fullName), fullName != company.name {
-                        Text(fullName)
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.mutedTint)
+                        AppSelectableText(text: fullName, textStyle: .subheadline, color: AppTheme.mutedTint)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
 

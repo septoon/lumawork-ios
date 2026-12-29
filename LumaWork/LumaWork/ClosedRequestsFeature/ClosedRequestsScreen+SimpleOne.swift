@@ -217,7 +217,7 @@ extension ClosedRequestsScreen {
                                 currentTerminalID: item.terminalID
                             )
                         }
-                    } else if !ClientPersonalCommentsStore.normalizedTIN(item.merchantTIN).isEmpty {
+                    } else {
                         clientCommentActionButton(
                             tin: item.merchantTIN,
                             existingComment: nil,

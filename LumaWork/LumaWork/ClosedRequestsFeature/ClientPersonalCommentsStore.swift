@@ -709,6 +709,23 @@ struct ClientPersonalCommentEditor: View {
     }
 }
 
+struct RequestPersonalCommentSection: View {
+    let comment: ClientPersonalComment?
+    let onAdd: (() -> Void)?
+    let onEdit: ((ClientPersonalComment) -> Void)?
+
+    var body: some View {
+        if let comment {
+            ClientPersonalCommentBlock(comment: comment) { onEdit?(comment) }
+        } else if let onAdd {
+            Button("Добавить личный комментарий", systemImage: "text.bubble", action: onAdd)
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+                .tint(AppTheme.primaryTint)
+        }
+    }
+}
+
 struct ClientPersonalCommentBlock: View {
     let comment: ClientPersonalComment
     var onEdit: (() -> Void)?

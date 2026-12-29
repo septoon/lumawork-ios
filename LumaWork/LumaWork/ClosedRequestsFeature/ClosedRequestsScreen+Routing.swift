@@ -12,6 +12,7 @@ extension ClosedRequestsScreen {
                 simpleOneStore: simpleOneStore,
                 lumaWorkAuthToken: sessionStore.authToken,
                 personalComment: personalComment(for: detailRecord),
+                onAddPersonalComment: addCommentAction(for: detailRecord),
                 onEditPersonalComment: { comment in
                     openClientCommentEditor(record: detailRecord, existingComment: comment)
                 },
@@ -25,6 +26,7 @@ extension ClosedRequestsScreen {
                     simpleOneStore: simpleOneStore,
                     lumaWorkAuthToken: sessionStore.authToken,
                     personalComment: personalComment(for: record),
+                    onAddPersonalComment: addCommentAction(for: record),
                     onEditPersonalComment: { comment in
                         openClientCommentEditor(record: record, existingComment: comment)
                     },
@@ -34,6 +36,9 @@ extension ClosedRequestsScreen {
                 SimpleOneRequestDetailScreen(
                     record: record,
                     lumaWorkAuthToken: sessionStore.authToken,
+                    personalComment: personalComment(for: record),
+                    onAddPersonalComment: addCommentAction(for: record),
+                    onEditPersonalComment: { openClientCommentEditor(record: record, existingComment: $0) },
                     onOpenWarehouseRequests: openWarehouseRequests(for:)
                 )
             }
@@ -43,12 +48,18 @@ extension ClosedRequestsScreen {
                 simpleOneStore: simpleOneStore,
                 lumaWorkAuthToken: sessionStore.authToken,
                 personalComment: personalComment(for: record),
+                onAddPersonalComment: addCommentAction(for: record),
                 onEditPersonalComment: { comment in
                     openClientCommentEditor(record: record, existingComment: comment)
                 },
                 onOpenWarehouseRequests: openWarehouseRequests(for:)
             )
         }
+    }
+
+    private func addCommentAction(for record: SimpleOneRequestRecord) -> (() -> Void)? {
+        guard shouldShowClientComment(for: record) else { return nil }
+        return { openClientCommentEditor(record: record) }
     }
 
     func personalComment(for record: SimpleOneRequestRecord) -> ClientPersonalComment? {
@@ -159,7 +170,6 @@ extension ClosedRequestsScreen {
             )
         }
         .buttonStyle(.plain)
-        .disabled(ClientPersonalCommentsStore.normalizedTIN(rawTIN).isEmpty && existingComment == nil)
     }
 
     func shouldShowClientComment(for record: SimpleOneRequestRecord) -> Bool {
