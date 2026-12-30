@@ -51,3 +51,6 @@ scripts/
 /DEPTHSTACK.md
 # Info.plist contains public iOS metadata and build-setting references only.
 # Keep it versioned; private values remain in ignored Secrets*.xcconfig files.
+
+# Public offline OpenStreetMap address index (ODbL).
+!/LumaWork/LumaWork/RequestsMap/crimea-addresses-20261229.sqlite

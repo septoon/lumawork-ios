@@ -14,11 +14,13 @@ struct RequestMapView: UIViewRepresentable {
     let warehouse: RequestPoint?
     let selected: ([String]) -> Void
     @Environment(\.colorScheme) private var scheme
+    @AppStorage(AppAppearanceMode.storageKey) private var appearance = AppAppearanceMode.system.rawValue
+    private var dark: Bool { (AppAppearanceMode(rawValue: appearance)?.colorScheme ?? scheme) == .dark }
 
-    func makeUIView(context: Context) -> MLNMapView { controller.view(dark: scheme == .dark) }
+    func makeUIView(context: Context) -> MLNMapView { controller.view(dark: dark) }
 
     func updateUIView(_ view: MLNMapView, context: Context) {
-        controller.update(dark: scheme == .dark, pins: pins, warehouse: warehouse,
+        controller.update(dark: dark, pins: pins, warehouse: warehouse,
                           selected: selected)
     }
 }
@@ -40,7 +42,7 @@ struct RequestMapView: UIViewRepresentable {
     private var didFit = false
     private var pins: [RequestPin] = []
     private var warehouse: RequestPoint?
-    private var highlighted: String?
+    private(set) var highlighted: String?
     private var selected: (([String]) -> Void)?
     private var location: CLLocationManager?
     private let network = NWPathMonitor()
@@ -52,7 +54,9 @@ struct RequestMapView: UIViewRepresentable {
     private var currentPoint: RequestPoint?
 
     private func styleURL(_ dark: Bool) -> URL {
-        URL(string: "https://tiles.openfreemap.org/styles/" + (dark ? "dark" : "liberty"))!
+        let name = dark ? "dark" : "liberty"
+        return Bundle.main.url(forResource: "ofm-" + name, withExtension: "json")
+            ?? URL(string: "https://tiles.openfreemap.org/styles/" + name)!
     }
 
     func view(dark: Bool) -> MLNMapView {
@@ -144,6 +148,7 @@ struct RequestMapView: UIViewRepresentable {
     func mapViewDidFailLoadingMap(_ mapView: MLNMapView, withError error: Error) { failed = true }
 
     func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
+        guard mapView.styleURL == styleURL(dark) else { return }
         failed = false
         icons.removeAll()
         let requests = MLNShapeSource(identifier: "jobs", features: [], options: [
@@ -299,7 +304,7 @@ struct RequestMapView: UIViewRepresentable {
             map.setCenter(first, zoomLevel: 16, animated: didFit)
         } else {
             map.setVisibleCoordinates(coordinates, count: UInt(coordinates.count),
-                                      edgePadding: .init(top: 102, left: 44, bottom: 68, right: 76), animated: didFit)
+                                      edgePadding: .init(top: min(184, map.bounds.height * 0.32), left: 44, bottom: 84, right: 76), animated: didFit)
         }
         didFit = true
     }

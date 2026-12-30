@@ -724,7 +724,8 @@ private struct CoordinationEngineerRequestsScreen: View {
                     user: simpleOneStore.currentUser?.sysID, assignees: records.map(\.assignedUserID))
                 RequestsMapScreen(requests: records.map {
                     MapRequest(id: $0.id, type: localizedSimpleOneRequestType($0.requestType), address: $0.address,
-                               priority: $0.priority ?? "", deadline: $0.deadlineDate)
+                               priority: $0.priority ?? "", deadline: $0.deadlineDate,
+                               apiPoint: RequestPoint.api($0.tableFields?.map { ($0.key, $0.value) } ?? []))
                 }, owner: owner + "|" + coordinationSessionID, warehouseAddress: address) { index in
                     let request = records[index]
                     Button { openRequest(request) } label: {

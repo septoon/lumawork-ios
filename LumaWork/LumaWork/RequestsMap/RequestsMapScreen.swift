@@ -11,7 +11,8 @@ struct RequestsMapScreen<Card: View>: View {
     @ViewBuilder let card: (Int) -> Card
 
     @StateObject private var controller = RequestMapController()
-    @State private var points: [String: RequestPoint] = [:]
+    @State private var resolved = ResolvedRequestPoints()
+    private var points: [String: RequestPoint] { resolved.points }
     @State private var hiddenTypes: Set<String> = []
     @State private var showWarehouse = true
     @State private var selection: [String] = []
@@ -48,9 +49,11 @@ struct RequestsMapScreen<Card: View>: View {
                         select(ids)
                     }
                 }
+                .ignoresSafeArea()
                 if editing != nil {
                     Image(systemName: "plus.viewfinder").font(.largeTitle)
                         .foregroundStyle(.primary).padding(3).background(.thinMaterial, in: Circle()).allowsHitTesting(false)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea()
                 }
                 VStack(spacing: 6) {
                     if controller.failed || controller.offline {
@@ -63,8 +66,9 @@ struct RequestsMapScreen<Card: View>: View {
                                 if missing.isEmpty, let warehouse {
                                     edit(warehouse)
                                 } else {
+                                    let open = !missingOpen
                                     select([])
-                                    missingOpen = true
+                                    missingOpen = open
                                 }
                             } label: {
                                 Label(missing.isEmpty ? "Указать склад" : "Без координат · \(missing.count)", systemImage: "mappin.slash")
@@ -86,27 +90,27 @@ struct RequestsMapScreen<Card: View>: View {
                         }.labelStyle(.iconOnly).background(.regularMaterial, in: Capsule())
                     }.padding(.horizontal, 12)
                     Spacer(minLength: 0)
-                    Text("[OpenFreeMap](https://openfreemap.org/) © [OpenMapTiles](https://openmaptiles.org/) © [OpenStreetMap](https://www.openstreetmap.org/copyright)")
-                        .font(.caption2).padding(4).background(.regularMaterial, in: Capsule())
                     if let editing {
                         editor(editing)
-                    } else if missingOpen {
-                        missingList(missing, depot: depot)
-                            .frame(height: proxy.size.height * 0.58)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
                     } else if depot != nil, let warehouse, selection.contains(warehouse.id) {
-                        panel {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Склад").font(.headline)
-                                Text(warehouse.address)
-                                Button("Уточнить") { edit(warehouse) }.buttonStyle(.bordered)
-                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Склад").font(.headline)
+                            Text(warehouse.address)
+                            Button("Уточнить") { edit(warehouse) }.buttonStyle(.bordered)
                         }
-                    } else if !selected.isEmpty {
-                        panel {
-                            carousel(selected, width: proxy.size.width, height: proxy.size.height)
-                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding()
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                        .padding(.horizontal, 12)
+                        .simultaneousGesture(dismissCards)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else if missingOpen ? !missing.isEmpty : !selected.isEmpty {
+                        carousel(missingOpen ? missing : selected, width: proxy.size.width, height: proxy.size.height)
+                            .simultaneousGesture(dismissCards)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
+                    Text("[OpenFreeMap](https://openfreemap.org/) © [OpenMapTiles](https://openmaptiles.org/) © [OpenStreetMap](https://www.openstreetmap.org/copyright) · [ODbL](https://opendatacommons.org/licenses/odbl/1-0/)")
+                        .font(.caption2).minimumScaleFactor(0.75).lineLimit(1)
+                        .padding(4).background(.regularMaterial, in: Capsule())
                 }
                 .padding(.vertical, 6)
             }
@@ -117,7 +121,14 @@ struct RequestsMapScreen<Card: View>: View {
         .navigationBarBackButtonHidden(false)
         .navigationTitle("Заявки на карте")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { filters } }
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text("Заявки на карте").font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                    .padding(.horizontal, 14).padding(.vertical, 9).glassEffect()
+            }
+            ToolbarItem(placement: .topBarTrailing) { filters }
+        }
         .task(id: Lookup(items: all, revision: revision)) { await resolve() }
         .onChange(of: scenePhase) { if scenePhase == .background { controller.cancelLocation() } }
         .onDisappear { controller.stop() }
@@ -137,7 +148,7 @@ struct RequestsMapScreen<Card: View>: View {
         let worker = Task.detached(priority: .userInitiated) { try resolver.resolve(input) }
         await withTaskCancellationHandler {
             if let result = try? await worker.value, !Task.isCancelled {
-                points = result
+                resolved = result
                 if let editing, !input.contains(editing) { self.editing = nil }
             }
         } onCancel: { worker.cancel() }
@@ -145,6 +156,11 @@ struct RequestsMapScreen<Card: View>: View {
 
     private var filters: some View {
         Menu {
+            if !selection.isEmpty, !selection.contains(RequestsMapID.warehouse) {
+                Button("Уточнить метку заявки") {
+                    if let item = requests.first(where: { $0.id == controller.highlighted }) { edit(item) }
+                }
+            }
             if let warehouse {
                 Toggle("Показывать склад", isOn: $showWarehouse)
                 Button("Указать склад на карте") { edit(warehouse) }
@@ -182,7 +198,7 @@ struct RequestsMapScreen<Card: View>: View {
             Text("Приблизьте карту и наведите прицел на здание").font(.caption)
             HStack {
                 Button("Отмена") { editing = nil }
-                if points[item.id] != nil {
+                if resolved.manual.contains(item.id) {
                     Button("Снять", role: .destructive) {
                         geocoder.save(nil, for: item)
                         editing = nil
@@ -204,47 +220,22 @@ struct RequestsMapScreen<Card: View>: View {
         }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18)).padding(.horizontal, 10)
     }
 
-    private func missingList(_ indices: [Int], depot: RequestPoint?) -> some View {
-        VStack {
-            HStack {
-                Text("Без координат · \(indices.count)").font(.headline)
-                Spacer()
-                Button("Закрыть") { missingOpen = false }
-            }.padding([.horizontal, .top])
-            ScrollView {
-                LazyVStack(spacing: 12) {
-                    if showWarehouse, let warehouse, depot == nil {
-                        Button { edit(warehouse) } label: { Label("Склад · \(warehouse.address)", systemImage: "shippingbox") }
-                    }
-                    ForEach(indices, id: \.self) { index in
-                        card(index)
-                        Button("Указать на карте") { edit(requests[index]) }.buttonStyle(.bordered)
-                    }
-                }.padding()
-            }
-        }
-    }
-
-    private func panel<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 4) {
-            Capsule().fill(.secondary).frame(width: 40, height: 5).padding(.vertical, 8)
-                .accessibilityLabel("Закрыть").onTapGesture { select([]) }
-            content()
-        }
-        .padding(.bottom, 8)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
-        .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
+    private var dismissCards: some Gesture {
+        DragGesture(minimumDistance: 20).onEnded { drag in
             if drag.translation.height > 65 && drag.translation.height > abs(drag.translation.width) * 1.4 { select([]) }
-        })
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
     }
 
     private func carousel(_ indices: [Int], width: CGFloat, height: CGFloat) -> some View {
         let items = indices.map { requests[$0] }
-        return RequestCarousel(items: items, width: width, height: height, highlight: controller.highlight) { index in
+        return RequestCarousel(items: items, width: width, height: height, highlight: { id in
+            if !missingOpen { controller.highlight(id) }
+        }) { index in
             let item = items[index]
             card(indices[index])
-            Button("Уточнить") { edit(item) }.buttonStyle(.bordered)
+            if missingOpen {
+                Button("Указать на карте") { edit(item) }.buttonStyle(.glass)
+            }
         }.id(selection)
     }
 }
@@ -257,14 +248,22 @@ private struct RequestCarousel<Content: View>: View {
     let highlight: (String?) -> Void
     @ViewBuilder let content: (Int) -> Content
     @State private var current: String?
+    @State private var heights: [String: CGFloat] = [:]
 
     var body: some View {
+        let measuredHeight = (current ?? items.first?.id).flatMap { heights[$0] } ?? 400
         let itemWidth = min(480, width - (items.count == 1 ? 24 : 56))
         ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: 10) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    ScrollView { content(index) }
-                    .scrollBounceBehavior(.basedOnSize)
+                    ScrollView {
+                        VStack(spacing: 6) { content(index) }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { size in
+                                if size > 0 { heights[item.id] = size }
+                            }
+                    }
+                    .defaultScrollAnchor(.bottom, for: .alignment)
+                    .scrollBounceBehavior(.always, axes: .vertical)
                     .frame(width: itemWidth)
                     .id(item.id)
                 }
@@ -275,7 +274,8 @@ private struct RequestCarousel<Content: View>: View {
         .scrollIndicators(.hidden)
         .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne))
         .scrollPosition(id: $current, anchor: .leading)
-        .frame(height: min(400, height * 0.49))
+        .frame(height: min(measuredHeight, height * 0.55))
+        .animation(.easeOut(duration: 0.18), value: measuredHeight)
         .onChange(of: current, initial: true) { _, id in highlight(id ?? items.first?.id) }
     }
 }

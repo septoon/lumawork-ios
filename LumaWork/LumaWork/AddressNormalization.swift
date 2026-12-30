@@ -183,3 +183,8 @@ extension String {
         return components.url
     }
 }
+
+// The OSM index has settlement names but no reliable municipality identifier.
+nonisolated func ambiguousMapLocality(_ name: String) -> Bool {
+    (Locality.byName[Locality.key(name)]?.count ?? 0) > 1
+}

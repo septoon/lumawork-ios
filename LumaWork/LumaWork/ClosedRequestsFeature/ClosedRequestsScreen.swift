@@ -441,7 +441,8 @@ struct ClosedRequestsScreen: View {
         let items = filteredActiveRequestItemsCache
         return RequestsMapScreen(requests: items.map {
             MapRequest(id: $0.id, type: $0.requestType, address: $0.address,
-                       priority: $0.record.priority ?? "", deadline: $0.deadlineSortDate)
+                       priority: $0.record.priority ?? "", deadline: $0.deadlineSortDate,
+                       apiPoint: RequestPoint.api($0.record.tableFields?.map { ($0.key, $0.value) } ?? []))
         }, owner: owner, warehouseAddress: sessionStore.userProfile.routeWarehouseAddress) { index in
             simpleOneRequestCard(items[index])
         }.id(owner)
