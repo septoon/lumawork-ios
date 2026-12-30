@@ -14,7 +14,7 @@ def main():
     info["LUMAWORK_WIFI_DETAILS_ENABLED"] = True
     info["NSLocationWhenInUseUsageDescription"] = (
         "iOS использует это разрешение, чтобы показать название и параметры текущей сети Wi-Fi. "
-        "Приложение не запрашивает координаты."
+        "На карте заявок местоположение запрашивается по нажатию кнопки."
     )
     info["NSLocationTemporaryUsageDescriptionDictionary"] = {
         **info.get("NSLocationTemporaryUsageDescriptionDictionary", {}),

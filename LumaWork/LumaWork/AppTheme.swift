@@ -518,17 +518,31 @@ struct AppSectionHeader: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var allowsRequestAddressMaps = true
+}
+
 extension AppSelectableText {
-    static func requestAddress(_ address: String, alignment: NSTextAlignment = .left) -> AppSelectableText {
+    static func requestAddress(_ address: String, alignment: NSTextAlignment = .left) -> some View {
+        RequestAddressText(address: address, alignment: alignment)
+    }
+}
+
+private struct RequestAddressText: View {
+    let address: String
+    let alignment: NSTextAlignment
+    @Environment(\.allowsRequestAddressMaps) private var allowsMaps
+
+    var body: some View {
         AppSelectableText(
             text: address, textStyle: .subheadline, weight: .semibold, color: AppTheme.ink,
             textAlignment: alignment,
             onTap: { AppClipboard.copy(address, message: "Адрес скопирован") },
-            onLongPress: {
+            onLongPress: allowsMaps ? {
                 guard let url = address.yandexMapsURL else { return }
                 AppHaptics.trigger()
                 UIApplication.shared.open(url)
-            }
+            } : nil
         )
     }
 }

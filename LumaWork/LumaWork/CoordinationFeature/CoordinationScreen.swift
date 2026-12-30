@@ -5,6 +5,7 @@ struct CoordinationScreen: View {
     let groupClosedRequestsStore: CoordinationGroupClosedRequestsStore
     let lumaWorkAuthToken: String?
     let profileCity: String?
+    let sessionStore: AppSessionStore
 
     @State private var store: CoordinationStore
     @State private var selectedSection: CoordinationSection = .distribution
@@ -17,12 +18,14 @@ struct CoordinationScreen: View {
         lumaWorkAuthToken: String? = nil,
         store: CoordinationStore,
         groupClosedRequestsStore: CoordinationGroupClosedRequestsStore,
-        profileCity: String?
+        profileCity: String?,
+        sessionStore: AppSessionStore
     ) {
         self.simpleOneStore = simpleOneStore
         self.groupClosedRequestsStore = groupClosedRequestsStore
         self.lumaWorkAuthToken = lumaWorkAuthToken
         self.profileCity = profileCity
+        self.sessionStore = sessionStore
         _store = State(initialValue: store)
     }
 
@@ -188,6 +191,7 @@ struct CoordinationScreen: View {
                 ForEach(Array(visibleEngineers.enumerated()), id: \.element.id) { index, engineer in
                     NavigationLink {
                         CoordinationEngineerRequestsScreen(
+                            sessionStore: sessionStore,
                             engineerID: engineer.id,
                             engineerName: engineer.name,
                             isUnassigned: engineer.isUnassigned,
@@ -567,6 +571,8 @@ private struct CoordinationEngineerRow: View {
 }
 
 private struct CoordinationEngineerRequestsScreen: View {
+    @State private var showsRequestMap = false
+    let sessionStore: AppSessionStore
     let engineerID: String
     let engineerName: String
     let isUnassigned: Bool
@@ -581,6 +587,7 @@ private struct CoordinationEngineerRequestsScreen: View {
     @State private var statusLoadID: UUID?
 
     init(
+        sessionStore: AppSessionStore,
         engineerID: String,
         engineerName: String,
         isUnassigned: Bool,
@@ -589,6 +596,7 @@ private struct CoordinationEngineerRequestsScreen: View {
         lumaWorkAuthToken: String? = nil,
         store: CoordinationStore
     ) {
+        self.sessionStore = sessionStore
         self.engineerID = engineerID
         self.engineerName = engineerName
         self.isUnassigned = isUnassigned
@@ -643,6 +651,12 @@ private struct CoordinationEngineerRequestsScreen: View {
                 }
 
                 Spacer(minLength: 8)
+
+                if hasCurrentScope {
+                    Button { showsRequestMap = true } label: { Label("Карты", systemImage: "map") }
+                        .buttonStyle(.glass)
+                        .tint(AppTheme.primaryTint)
+                }
             }
             .padding(.horizontal, 2)
 
@@ -703,6 +717,25 @@ private struct CoordinationEngineerRequestsScreen: View {
             }
         }
         .navigationTitle(engineerName)
+        .navigationDestination(isPresented: $showsRequestMap) {
+            if hasCurrentScope, let owner = sessionStore.session?.user.id {
+                let records = engineerRequests
+                let address = MapRequest.ownWarehouse(sessionStore.userProfile.routeWarehouseAddress,
+                    user: simpleOneStore.currentUser?.sysID, assignees: records.map(\.assignedUserID))
+                RequestsMapScreen(requests: records.map {
+                    MapRequest(id: $0.id, type: localizedSimpleOneRequestType($0.requestType), address: $0.address,
+                               priority: $0.priority ?? "", deadline: $0.deadlineDate)
+                }, owner: owner + "|" + coordinationSessionID, warehouseAddress: address) { index in
+                    let request = records[index]
+                    Button { openRequest(request) } label: {
+                        CoordinationRequestRow(record: request, isLoadingDetails: loadingStatusRequestIDs.contains(request.id))
+                            .background(.background, in: RoundedRectangle(cornerRadius: 18))
+                    }.buttonStyle(.plain)
+                }
+                .id(coordinationSessionID)
+                .navigationDestination(isPresented: detailIsPresented) { requestDetails }
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .appSidebarBackButton()
         .toolbar {
@@ -733,15 +766,20 @@ private struct CoordinationEngineerRequestsScreen: View {
                 await loadStatuses()
             }
         }
-        .navigationDestination(isPresented: detailIsPresented) {
-            if let selectedRequest {
-                CoordinationRequestDetailScreen(
-                    initialRecord: selectedRequest,
-                    simpleOneStore: simpleOneStore,
-                    lumaWorkAuthToken: lumaWorkAuthToken,
-                    store: store
-                )
-            }
+        .navigationDestination(isPresented: Binding(
+            get: { !showsRequestMap && selectedRequest != nil },
+            set: { if !showsRequestMap && !$0 { selectedRequest = nil } }
+        )) { requestDetails }
+    }
+
+    @ViewBuilder private var requestDetails: some View {
+        if let selectedRequest {
+            CoordinationRequestDetailScreen(
+                initialRecord: selectedRequest,
+                simpleOneStore: simpleOneStore,
+                lumaWorkAuthToken: lumaWorkAuthToken,
+                store: store
+            )
         }
     }
 

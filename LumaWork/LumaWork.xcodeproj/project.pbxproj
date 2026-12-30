@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		B5A7C9022F89C0000010AA02 /* MarkdownUI in Frameworks */ = {isa = PBXBuildFile; productRef = B5A7C9042F89C0000010AA04 /* MarkdownUI */; };
+		AB33CA022F89C0000010AA02 /* MapLibre in Frameworks */ = {isa = PBXBuildFile; productRef = AB33CA042F89C0000010AA04 /* MapLibre */; };
 		B5B000042F90000100B00004 /* LumaWorkWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B5B000032F90000100B00003 /* LumaWorkWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -78,6 +79,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B5A7C9022F89C0000010AA02 /* MarkdownUI in Frameworks */,
+				AB33CA022F89C0000010AA02 /* MapLibre in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -136,6 +138,7 @@
 			name = LumaWork;
 			packageProductDependencies = (
 				B5A7C9042F89C0000010AA04 /* MarkdownUI */,
+				AB33CA042F89C0000010AA04 /* MapLibre */,
 			);
 			productName = LumaWork;
 			productReference = B5170B3B2F86DA8500A9C221 /* LumaWork.app */;
@@ -194,6 +197,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				B5A7C9032F89C0000010AA03 /* XCRemoteSwiftPackageReference "swift-markdown-ui" */,
+				AB33CA032F89C0000010AA03 /* XCRemoteSwiftPackageReference "maplibre-gl-native-distribution" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = B5170B3C2F86DA8500A9C221 /* Products */;
@@ -569,6 +573,14 @@
 				version = 2.4.1;
 			};
 		};
+		AB33CA032F89C0000010AA03 /* XCRemoteSwiftPackageReference "maplibre-gl-native-distribution" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/maplibre/maplibre-gl-native-distribution.git";
+			requirement = {
+				kind = exactVersion;
+				version = 6.31.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -576,6 +588,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = B5A7C9032F89C0000010AA03 /* XCRemoteSwiftPackageReference "swift-markdown-ui" */;
 			productName = MarkdownUI;
+		};
+		AB33CA042F89C0000010AA04 /* MapLibre */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AB33CA032F89C0000010AA03 /* XCRemoteSwiftPackageReference "maplibre-gl-native-distribution" */;
+			productName = MapLibre;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -310,7 +310,8 @@ struct ContentView: View {
                 lumaWorkAuthToken: sessionStore.authToken,
                 store: stores.coordinationStore,
                 groupClosedRequestsStore: stores.groupClosedRequestsStore,
-                profileCity: sessionStore.userProfile.city
+                profileCity: sessionStore.userProfile.city,
+                sessionStore: sessionStore
             )
         case .timeReport:
             TimeReportScreen(

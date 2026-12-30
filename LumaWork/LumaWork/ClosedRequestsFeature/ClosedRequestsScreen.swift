@@ -38,6 +38,7 @@ struct ClosedRequestsScreen: View {
     @State var isSpreadsheetExporterPresented = false
     @State var exportDocument = XLSXExportDocument()
     @State var exportFileName = "Инженер.xlsx"
+    @State private var showsRequestMap = false
     @State var selectedRequestRoute: RequestDetailRoute?
     @State var indexedRevision: UInt64?
     @State var indexedDay: Date?
@@ -420,9 +421,30 @@ struct ClosedRequestsScreen: View {
                 }
             }
         }
-        .navigationDestination(item: $selectedRequestRoute) { route in
+        .navigationDestination(isPresented: $showsRequestMap) {
+            if simpleOneStore.isAuthorized, let owner = sessionStore.session?.user.id {
+                requestsMap(owner: owner + "|" + makeCoordinationSessionID(for: simpleOneStore))
+                    .navigationDestination(item: $selectedRequestRoute) { route in
+                        requestDetailDestination(for: route)
+                    }
+            }
+        }
+        .navigationDestination(item: Binding(
+            get: { showsRequestMap ? nil : selectedRequestRoute },
+            set: { if !showsRequestMap { selectedRequestRoute = $0 } }
+        )) { route in
             requestDetailDestination(for: route)
         }
+    }
+
+    private func requestsMap(owner: String) -> some View {
+        let items = filteredActiveRequestItemsCache
+        return RequestsMapScreen(requests: items.map {
+            MapRequest(id: $0.id, type: $0.requestType, address: $0.address,
+                       priority: $0.record.priority ?? "", deadline: $0.deadlineSortDate)
+        }, owner: owner, warehouseAddress: sessionStore.userProfile.routeWarehouseAddress) { index in
+            simpleOneRequestCard(items[index])
+        }.id(owner)
     }
 
     private var scrollResetID: RequestsScrollResetID {
@@ -600,6 +622,15 @@ private extension ClosedRequestsScreen {
             }
 
             Spacer(minLength: 4)
+            Button { showsRequestMap = true } label: {
+                Label("Карты", systemImage: "map")
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .buttonStyle(.glass)
+            .tint(AppTheme.primaryTint)
+
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
