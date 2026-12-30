@@ -4,6 +4,7 @@ import UIKit
 
 struct ActiveSimpleOneRequestDetailScreen: View {
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
 
     let record: SimpleOneRequestRecord
     var simpleOneAuthKey: String?
@@ -177,7 +178,7 @@ struct ActiveSimpleOneRequestDetailScreen: View {
                         .accessibilityLabel("История выездов")
                     }
                     .font(.system(size: 18, weight: .medium))
-                    .tint(.mint)
+                    .tint(colorScheme == .dark ? .mint : AppTheme.primaryTint)
                 }
             }
         }
